@@ -11,6 +11,8 @@
  *   js/stage.js が求めた舞台状態（誰が・どのポーズ・どの表情・どの位置）を複数枠の立ち絵として表示する。
  *   同時に並ぶのは最大 3 人（左／中央／右）。話者は .is-speaker、話者でない人は .is-dim（見せ方は css）。
  *   論理名に対応するファイルが無いときは、その枠（背景ならシーンの image）へ静かに戻る。
+ * - 背景の項目に imagePortrait（縦専用絵）があれば、縦向きの画面ではそちらを表示する（焦点は中央固定）。
+ *   読めないときは横版＋positionPortrait に戻る。表示中に向きが変わったら、その向きの絵へクロスフェードで掛け替える。
  *
  * 書式とファイルの差し込み手順は docs/ASSETS.md を参照。
  */
@@ -84,7 +86,7 @@
     var entry = key === "title" ? manifest.title : manifest.scenes && manifest.scenes[key];
     if (!entry || typeof entry !== "object") entry = {};
     var out = {};
-    ["image", "character", "characterPosition", "bgm", "position", "positionPortrait", "volume"].forEach(function (name) {
+    ["image", "imagePortrait", "character", "characterPosition", "bgm", "position", "positionPortrait", "volume"].forEach(function (name) {
       out[name] = Object.prototype.hasOwnProperty.call(entry, name) ? entry[name] : defaults[name];
     });
     return out;
@@ -130,28 +132,56 @@
     return true;
   }
 
-  /** 見せる位置（焦点）。縦長の画面では positionPortrait があればそちらを使う（切替は CSS 側） */
+  /**
+   * 見せる位置（焦点）。縦長の画面では positionPortrait があればそちらを使う（切替は CSS 側）。
+   * 縦専用絵（item.portrait）は全面構図で描かれているので、position / positionPortrait を使わず中央に固定する。
+   */
   function setPosition(layer, item) {
+    if (item.portrait) {
+      layer.style.setProperty("--bg-pos", "50% 50%");
+      layer.style.setProperty("--bg-pos-portrait", "50% 50%");
+      return;
+    }
     if (validPosition(item.position)) layer.style.setProperty("--bg-pos", item.position);
     else layer.style.removeProperty("--bg-pos");
     if (validPosition(item.positionPortrait)) layer.style.setProperty("--bg-pos-portrait", item.positionPortrait);
     else layer.style.removeProperty("--bg-pos-portrait");
   }
 
+  // 画面の向き。縦向きで imagePortrait（縦専用絵）があれば、そちらを先に試す（CSS の焦点切替と同じ条件）
+  var portraitQuery = root.matchMedia ? root.matchMedia("(orientation: portrait)") : null;
+
+  function isPortrait() {
+    return !!(portraitQuery && portraitQuery.matches);
+  }
+
+  /**
+   * 背景の項目（image / imagePortrait / position / positionPortrait）→ 表示候補の配列。
+   * 候補の形は { url, portrait, position, positionPortrait } にそろえる（portrait＝縦専用絵）。
+   * 縦向きのときは縦専用絵 → 横版の順に並べるので、縦専用絵が読めなければ横版＋positionPortrait に戻る。
+   */
+  function bgItems(def) {
+    var out = [];
+    if (isPortrait()) {
+      candidates(def.imagePortrait).forEach(function (url) {
+        out.push({ url: url, portrait: true, position: null, positionPortrait: null });
+      });
+    }
+    candidates(def.image).forEach(function (url) {
+      out.push({ url: url, portrait: false, position: def.position, positionPortrait: def.positionPortrait });
+    });
+    return out;
+  }
+
   /** 背景の論理名 → manifest.backgrounds の候補（無ければ空） */
   function namedBgCandidates(name) {
-    var out = [];
     var table = manifest && manifest.backgrounds;
     if (typeof name === "string" && table && typeof table === "object" && table[name] != null) {
       var def = table[name];
       if (typeof def === "string" || Array.isArray(def)) def = { image: def };
-      if (def && typeof def === "object") {
-        candidates(def.image).forEach(function (url) {
-          out.push({ url: url, position: def.position, positionPortrait: def.positionPortrait });
-        });
-      }
+      if (def && typeof def === "object") return bgItems(def);
     }
-    return out;
+    return [];
   }
 
   /**
@@ -162,11 +192,7 @@
   function bgCandidates(entry, stage) {
     if (!settings.images) return [];
     var name = stage && typeof stage.cg === "string" ? stage.cg : stage && stage.bg;
-    var out = namedBgCandidates(name);
-    candidates(entry.image).forEach(function (url) {
-      out.push({ url: url, position: entry.position, positionPortrait: entry.positionPortrait });
-    });
-    return out;
+    return namedBgCandidates(name).concat(bgItems(entry));
   }
 
   function clearImage() {
@@ -476,7 +502,16 @@
     syncCharaLayer();
   }
 
-  /** シーンで使う立ち絵と背景（論理名）を先に読み込んでおく（表情切替・背景切替の初回で待たせない） */
+  /** 画面の向きが変わったとき：表示中の絵を、新しい向きに合う URL で表示し直す（クロスフェード・トークンは applyImage のまま） */
+  function onOrientation() {
+    if (currentKey == null || manifestState !== "ready") return;
+    applyImage(entryFor(currentKey), currentStage);
+  }
+
+  /**
+   * シーンで使う立ち絵と背景（論理名）を先に読み込んでおく（表情切替・背景切替の初回で待たせない）。
+   * 背景は namedBgCandidates の並び（縦向きなら縦専用絵 → 横版）で、実際に表示される 1 枚を読む。
+   */
   function preload(list, bgNames) {
     if (manifestState !== "ready" || !settings.images) return;
     (list || []).forEach(function (c) {
@@ -659,6 +694,10 @@
     document.addEventListener("pointerdown", unlock, true);
     document.addEventListener("keydown", unlock, true);
     document.addEventListener("visibilitychange", onVisibility);
+    if (portraitQuery) {
+      if (typeof portraitQuery.addEventListener === "function") portraitQuery.addEventListener("change", onOrientation);
+      else if (typeof portraitQuery.addListener === "function") portraitQuery.addListener(onOrientation); // 古い Safari
+    }
 
     var loading;
     try {

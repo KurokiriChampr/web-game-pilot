@@ -1,65 +1,104 @@
 /*
- * 『あの日の声』（叩き台）物語データ。書式は .claude/skills/novel-work/references/story-format.md。
+ * 『Heart Refrain ～あの日の声～』物語データ。書式は .claude/skills/novel-work/references/story-format.md。
+ * 構成はプロット案 v2（2026-11-25）。第1便で構造と共通編を作り直し、第2便で個別イベント（<id>_1〜_3）と結末 12 本の本文を
+ * 正式版に書き直した（一人エンドの条件の変更もここで反映）。
  *
  * ■ 流れ
- *   序章  p_morning ─next→ p_accident ─next→ p_dark（闇の場面）
- *           p_dark ─「目を開ける」→ 共通ルート
- *                  ─「声のする方へ」（requires flags.true_route）→ 終章（トゥルールート）
- *   共通  c_wake → c_class（空）→ c_council（蓮）→ c_library（司）→ c_courtyard（陽太）
- *           → c_search（誰の所を探すか）→ c_festival（準備を誰とするか）→ c_branch（後夜祭の前、誰の所へ行くか）
- *           c_branch ─ 4 人それぞれ → <id>_1 → <id>_2（山場の選択肢）→ <id>_3 ─next(関数)→ 結末 3 種
- *                    ─「四人のところへ」（requires 4 人全員 aff ≧ HAREM_MIN）→ h_1 → h_2 → end_harem
- *   終章  t_awake → t_fragments → t_hospital → t_plea → t_freeze（時間凍結・プレイヤーだけの選択肢）→ t_rescue → end_true
+ *   序章    p_morning ─next→ p_accident ─next→ p_dark（闇の場面）
+ *             p_dark ─「目を開ける」→ 第1章
+ *                    ─「声のする方へ」（requires flags.true_route）→ トゥルールート
+ *   第1章   c_wake → c_class → c_courtyard（陽太）→ c_courtyard_after → c_council（蓮）→ c_council_after
+ *             → c_library（司）→ c_library_after → c_homeward（空）→ c_homeward_after
+ *   第2章   c_search（ハブ。入るたびに vars.day +1。3 回）
+ *             ─ 人物を選ぶ → その人の次のイベント（<id>_1 → <id>_1_mid → <id>_1_after、2 回目は <id>_2 → <id>_2_mid → <id>_2_after）
+ *               各イベントは「導入→選択肢→（_mid）反応と小さな展開→選択肢→（_after）反応と締め」
+ *             ─「ひとりで探す」→ c_search_alone
+ *             各イベントの最後：vars.day ≧ 3 なら c_festival、それ以外は c_search へ戻る
+ *             1 人のイベントは 2 つまで（3 回の放課後で、誰かのイベントは必ず見逃す）
+ *   第3章   c_festival（準備・誰を手伝うか）→ c_festival_after（反応＋当日）→ c_branch（キャンプファイヤー）
+ *             c_branch ─ aff ≧ LINE の人物だけ → <id>_3 → <id>_3_mid → <id>_3_after（祭りの親密エピソード）→ h_2
+ *                      ─「ひとりで炎を見る」→ h_2
+ *   第4章   h_2（祭りの夜・全員を思う）→ c_afterfest → c_clue（鈴の持ち主は入院中の生徒）→ c_final（5 択）
+ *             c_final ─ 人物 → fin_<id>（反応）─next→ 結末（下の振り分け）
+ *                     ─「恩人を探し続ける」→ fin_onjin（別れ）─next→ 結末
+ *   トゥルー t_awake → t_fragments → t_hospital → t_plea → t_freeze → t_rescue → end_true（t_fragments の回想だけ別れの本文に合わせた）
  *
  * ■ 状態
  *   vars.aff.<ren|tsukasa|yota|sora> … 人物ごとの好感度（0〜9）。エンジンの affection は 1 本だけなので使わない（HUD も隠す）
- *   flags.bad_<id>      … 山場でバッドの選択肢を選んだ
- *   flags.search / flags.festival … 共通ルートで誰を選んだか（本文の出し分けだけに使う）
- *   flags.freeze        … 時間凍結でどう助けたか（"pull"／"shout"）
+ *   vars.day                         … 第2章の放課後の回数（c_search の onEnter で +1）
+ *   flags.done_<id>1／done_<id>2     … 個別イベントを見た（ハブの行き先と、2 つ見た人物を隠すのに使う）
+ *   flags.prep_<id>                  … 星見祭の準備で手伝った相手（恩人を選んだときの同点の決め手）
+ *   flags.fest_<id>                  … キャンプファイヤーの夜に会いに行った相手（本文の出し分け）
+ *   そのほかのフラグ（yota_share、ren1_kneel など）は、選択肢の直後の反応と、のちの場面・結末での思い出の出し分けに使う
+ *   ※ 分岐の関数にはフラグ名・変数名をそのまま書く（点検ツールは関数のソースの s.flags.名前／s.vars.名前.人物 しか拾えない）。
+ *      そのため振り分けの式は補助関数にまとめず、各関数に書き下している
  *
- * ■ 結末の振り分け（<id>_3 の next）
- *   flags.bad_<id> → end_bad_<id> ／ aff.<id> ≧ GOOD_MIN → end_good_<id> ／ それ以外 → end_normal_<id>
+ * ■ 結末の振り分け（数値は LINE＝3、GOOD_MIN＝5）
+ *   人物 X を選ぶ：aff.X < LINE → end_alone（一人エンド。ほかの誰かが高くても。2026-11-25 決定）
+ *                  aff.X ≧ GOOD_MIN かつ X のイベントを両方見た（flags.done_X2）→ end_good_X
+ *                  それ以外 → end_normal_X
+ *   恩人を探し続ける：4 人とも aff < LINE → end_alone
+ *                     それ以外は aff がいちばん高い人物 Y → end_bad_Y
+ *                     （同点は星見祭の準備で手伝った相手 → 蓮・司・陽太・空の順）
+ *
+ * ■ 配点（第2便で確定。aff の加算）
+ *   第1章の出会い 0〜1 ／ イベント① 0〜2（選択肢 2 回 × 0〜1）／ イベント② 0〜2（同）
+ *   星見祭の準備 +1（1 人）／ キャンプファイヤーで会いに行く +1 ／ 祭りの親密③ 0〜1（2 回目の選択肢だけ加点）
+ *   1 人の最大は 8
+ *   祭りの親密エピソード（<id>_3）は、c_branch の時点で aff ≧ LINE の人物だけ選べる
  *
  * ■ 周回をまたぐ解放（STORY.unlocks）
- *   seen_bad_<id> … そのバッドに到達済み（4 件）。4 つ目のバッドの直後の幕間「???」の判定に使う
- *   true_route    … 4 つのバッドすべてに到達済み → 闇の場面に「声のする方へ」
- *   幕間：バッドの結末の本文で、自分の seen_bad が無く、ほかの 3 つの seen_bad がそろっているときだけ、末尾に幕間のページを足す
- *   ※ 分岐の関数にはフラグ名・変数名をそのまま書く（点検ツールは関数のソースの s.flags.名前／s.vars.名前.人物 しか拾えない）
+ *   seen_bad_<id> … そのバッド（別れ）に到達済み（4 件）。4 つ目のバッドの直後の幕間「???」の判定に使う
+ *   true_route    … 4 つのバッドすべてに到達済み → 闇の場面に「声のする方へ」。一人エンドは数えない
  *
  * ■ 演出ルール
  *   憑依先の女の子の顔は出さない（立ち絵を作らない。主人公の台詞は manifest に無い声だけの話者 yura）。
- *   本文でも顔の造作に触れない。別人の手がかりは髪型・ネイル・小物だけ（GIRLS）。地の文の「私」の声は全ルートで同じ。
+ *   本文で主人公の名前を呼ばせない。憑依先 4 人の小差（髪・爪・小物）は、イベントにも結末にも書かない（トゥルーの t_fragments だけで明かす）。
+ *   別れ（バッド）の違和感の断片は 1 本につき 1 つ、一人エンドより弱く（名前の呼び違い・記憶の小さな齟齬・鈴の音の記憶）。
+ *   地の文の「私」の声は全編で同じ。岐路の「耳の奥の誰か」は一人エンドまで言葉を話さない。
+ *
+ * ■ 一枚絵（第3便、2026-11-27）
+ *   manifest の backgrounds の cg_* を、段落の cg で出す（エンジン既存の仕組み。シーンが変わると消える）。
+ *   序章 p_accident ／ イベント② の山場（ren_2_mid・tsukasa_2_mid・yota_2_mid・sora_2_after）／ グッド 4 本 ／ end_alone ／ end_true。
+ *   絵を出すページで hide: "*" し、絵の間は立ち絵を出さない（expr を付けた台詞は立ち絵を呼び戻すので、絵の間の台詞には付けない）。
  */
 (function (root) {
   "use strict";
 
   var BOYS = ["ren", "tsukasa", "yota", "sora"];
-  var GOOD_MIN = 4; // グッドに要る好感度
-  var HAREM_MIN = 2; // ハーレムの選択肢に要る好感度（4 人全員）
-
-  // 憑依先の女の子（顔は出さない。差はこの 3 点だけ）
-  var GIRLS = {
-    ren: { name: "桐谷澪", hair: "背中まで届く黒髪", nail: "透明なトップコート", item: "銀の細いブレスレット" },
-    tsukasa: { name: "小野寺詩織", hair: "肩で内巻きにしたセミロング", nail: "淡いピンク", item: "桜の押し花の栞" },
-    yota: { name: "早瀬ひなた", hair: "左で結んだサイドポニー", nail: "水色", item: "鞄の星のキーホルダー" },
-    sora: { name: "柚木千夏", hair: "耳の下で切りそろえたショートボブ", nail: "赤", item: "黒いヘアピン二本" }
-  };
+  var LINE = 3; // 祭りの親密エピソードに要る好感度。最終選択で全員がこれ未満なら一人エンド
+  var GOOD_MIN = 5; // グッドに要る好感度（最終選択の時点）
+  var DAYS = 3; // 第2章の放課後の回数
 
   function say(who, text, o) {
     var p = { text: text, speaker: who };
     if (o) for (var k in o) p[k] = o[k];
     return p;
   }
-  function plus(id, n) {
-    var a = {};
-    a[id] = n;
-    return { vars: { aff: a } };
+  /** 好感度の加算とフラグをまとめた effects */
+  function eff(id, n, flags) {
+    var e = {};
+    if (id && n) {
+      var a = {};
+      a[id] = n;
+      e.vars = { aff: a };
+    }
+    if (flags) e.flags = flags;
+    return e;
+  }
+  function flag(name) {
+    var f = {};
+    f[name] = true;
+    return f;
+  }
+  /** 第2章のイベントのあと：放課後が残っていればハブへ、終わっていれば星見祭へ */
+  function afterEvent(s) {
+    return s.vars.day >= DAYS ? "c_festival" : "c_search";
   }
 
   /**
    * バッドの結末の本文。fourth（4 つ目のバッド）なら末尾に幕間「？？？」を足す。
-   * fourth の判定は各ルートの endBad.text の関数に、フラグ名をそのまま書く
-   * （点検ツールは関数のソースに書かれた s.flags.名前 しか拾えないため）。
+   * fourth の判定は各結末の text の関数に、フラグ名をそのまま書く。
    */
   function withInterlude(pages, fourth) {
     var t = pages.slice();
@@ -76,76 +115,10 @@
     return t;
   }
 
-  /** 1 人分のルート（<id>_1・<id>_2・<id>_3 と結末 3 つ）を作る */
-  function route(scenes, id, R) {
-    var g = GIRLS[id];
-    scenes[id + "_1"] = {
-      title: R.title1,
-      chapter: "r_" + id,
-      icon: "♡",
-      theme: R.theme1,
-      stage: { bg: R.bg1, hide: "*" },
-      text: R.text1(g),
-      choices: [
-        { text: R.choice1[0], next: id + "_2", effects: plus(id, 1) },
-        { text: R.choice1[1], next: id + "_2" }
-      ]
-    };
-    var bad = {};
-    bad["bad_" + id] = true;
-    scenes[id + "_2"] = {
-      title: R.title2,
-      chapter: "r_" + id,
-      icon: "♡",
-      theme: R.theme2,
-      stage: { bg: R.bg2 },
-      text: R.text2(g),
-      choices: [
-        { text: R.choice2[0], next: id + "_3", effects: plus(id, 1) },
-        { text: R.choice2[1], next: id + "_3" },
-        { text: R.choice2[2], next: id + "_3", effects: { flags: bad } }
-      ]
-    };
-    scenes[id + "_3"] = {
-      title: R.title3,
-      chapter: "r_" + id,
-      icon: "♡",
-      theme: R.theme2,
-      text: R.text3,
-      next: R.next3
-    };
-    scenes["end_normal_" + id] = {
-      title: R.endNormal.title,
-      chapter: "r_" + id,
-      icon: "☆",
-      theme: "evening",
-      ending: { id: "normal_" + id, name: R.endNormal.name, kind: "normal" },
-      text: R.endNormal.text
-    };
-    scenes["end_bad_" + id] = {
-      title: R.endBad.title,
-      chapter: "r_" + id,
-      icon: "✕",
-      theme: "night",
-      fx: "dust",
-      ending: { id: "bad_" + id, name: R.endBad.name, kind: "bad" },
-      text: R.endBad.text
-    };
-    scenes["end_good_" + id] = {
-      title: R.endGood.title,
-      chapter: "r_" + id,
-      icon: "♡",
-      theme: "evening",
-      fx: "petals",
-      ending: { id: "good_" + id, name: R.endGood.name, kind: "another" },
-      text: R.endGood.text
-    };
-  }
-
-  // ===================================================================
-  //  序章・共通ルート
-  // ===================================================================
   var scenes = {
+    // ===================================================================
+    //  序章
+    // ===================================================================
     p_morning: {
       title: "転校の朝",
       chapter: "prologue",
@@ -176,9 +149,9 @@
         "横断歩道の真ん中で、鈴が鳴った。",
         { text: "耳をつんざくブレーキの音。振り向いたときには、もう遅かった。", fx: "flash" },
         "誰かの腕が、私の肩をつかんだ。強く引かれて、世界がひっくり返る。",
-        "見えたのは、私と同じ星見学園の制服。紺のブレザーの背中と、伸ばされた手。",
-        "その人の顔は、見えなかった。",
-        "アスファルトの冷たさと、遠ざかる誰かの声。――大丈夫、と言われた気がした。"
+        "しゃらん、と、すぐそばでもう一度鈴が鳴った。私の鞄からじゃない。私の肩をつかんだ、その手のほうから。",
+        { text: "伸ばされた手と、紺の袖。その人の顔は、見えなかった。", cg: "cg_prologue" },
+        "アスファルトの冷たさと、遠ざかる足音。――大丈夫、と言われた気がした。"
       ],
       next: "p_dark"
     },
@@ -215,237 +188,1969 @@
       ]
     },
 
+    // ===================================================================
+    //  第1章　転校初日
+    // ===================================================================
     c_wake: {
       title: "保健室",
-      chapter: "common",
+      chapter: "ch1",
       icon: "◇",
       theme: "day",
-      stage: { bg: "infirmary" },
+      stage: { bg: "infirmary", hide: "*" },
       text: [
         "目を開けると、白い天井があった。",
-        "消毒液のにおい。カーテン越しの光。星見学園の保健室だと、養護の先生が教えてくれた。",
-        "怪我はひとつもない、と先生は言った。不思議なくらい、どこも痛くなかった。",
-        "でも、助けてくれた人のことを聞いても、先生は首をかしげるばかりだった。",
-        "同じ制服の、男の子。顔は見ていない。それだけを頼りに、私は探そうと決めた。――あの人に、お礼を言うために。"
+        "消毒液のにおい。カーテン越しの、やわらかい昼前の光。",
+        "「気がついた？」と、カーテンの向こうから養護の先生が顔を出した。ここは星見学園の保健室だという。",
+        "交差点のそばで座りこんでいた私を、通りがかった先生が車で連れてきてくれたらしい。怪我はひとつもない。不思議なくらい、どこも痛くなかった。",
+        say("yura", "助けてくれた人がいたんです。男の子で……私の肩をつかんで、引っぱってくれて"),
+        "先生は首をかしげた。「先生が見つけたときは、あなたひとりだったそうよ」",
+        "ひとりだった。そんなはずはない。肩をつかまれた感触が、まだここに残っているのに。",
+        "顔は見ていない。名前も知らない。あの時間にあの交差点を通るのは、星見学園の生徒くらいだけど、と先生は言った。",
+        "ベッドの脇には、私の鞄が置かれていた。持ち手の鈴のキーホルダーを、指でそっと揺らしてみる。",
+        "ちりん、と小さな音。――似ている。でも、あのときの音は、もっと低くて、もっと近かった。",
+        "手がかりと呼べるのは、あの鈴の音だけ。それでも、探そうと決めた。あの人に、ちゃんとお礼を言うために。",
+        "三時間目の終わりのチャイムが鳴った。私の転校初日は、保健室のベッドから始まった。"
       ],
       next: "c_class"
     },
     c_class: {
       title: "二年B組",
-      chapter: "common",
+      chapter: "ch1",
       icon: "◇",
       theme: "day",
-      stage: { bg: "classroom" },
+      stage: { bg: "classroom", hide: "*" },
       text: [
-        "転校の挨拶は、思ったより短く終わった。",
-        say("sora", "よっ、転校生。隣の席の三島空。困ったら何でも聞いて。購買の焼きそばパンの確保の仕方とか", { chara: "sora", expr: "smile" }),
-        "軽い調子で笑う彼の机には、几帳面に色分けされたノートが積んであった。",
-        say("sora", "……で、さっきから廊下ばっかり見てるけど、誰か探してる？", { expr: "normal" }),
-        "――どう答えよう。そう迷ったとき、どこかで、誰かが一緒に考えてくれている気がした。"
+        "担任の先生に連れられて二年B組の教室に入ったのは、四時間目の前だった。",
+        "黒板に名前を書いて、頭を下げる。拍手はまばらで、でも温かかった。",
+        "「席は窓際の、三島の隣な。……三島は今日、休みだけど」",
+        "示された席の隣は、空っぽだった。机の中には、色分けされたノートが几帳面に並んでいる。",
+        "休み時間になると、何人かが机のまわりに集まってきた。前の学校のこと、この町に戻ってきた理由。それから、今朝のこと。",
+        "「交差点で事故に遭いかけたって、ほんと？」",
+        "助けてくれた人のことを聞いてみたけれど、誰も知らなかった。知らないというより、そんな話は初めて聞いた、という顔だった。",
+        "窓の外で、桜が散っていた。この学校のどこかに、あの人がいる。そう思うと、校舎がさっきより少しだけ広く見えた。"
       ],
-      choices: [
-        { text: "事故のことを正直に話す", next: "c_council", effects: { vars: { aff: { sora: 1 } }, flags: { told_sora: true } } },
-        { text: "「なんでもない」とごまかす", next: "c_council" }
-      ]
-    },
-    c_council: {
-      title: "生徒会室",
-      chapter: "common",
-      icon: "◇",
-      theme: "day",
-      stage: { bg: "council", hide: "*" },
-      text: function (s) {
-        var t = [];
-        if (s.flags.told_sora) t.push("空くんは笑わずに聞いてくれて、「生徒会なら事故の届けが出てるかも」と教えてくれた。");
-        else t.push("転入の書類を出しに、私は放課後の生徒会室を訪ねた。");
-        t.push(
-          say("ren", "ようこそ、星見学園へ。生徒会長の藤堂蓮です。何でも頼ってくれていいよ", { chara: "ren", expr: "smile" }),
-          "絵本から抜け出した王子様みたいな人だった。机の上の書類は一枚の乱れもなく、言葉はどれも丁寧で、隙がない。",
-          "でも、差し出された手の指先に、インクの染みが少しだけ残っていた。",
-          "――この人に、何を言おう。"
-        );
-        return t;
-      },
-      choices: [
-        { text: "「無理していませんか」と聞く", next: "c_library", effects: plus("ren", 1) },
-        { text: "書類だけ渡して、お礼を言う", next: "c_library" }
-      ]
-    },
-    c_library: {
-      title: "図書室",
-      chapter: "common",
-      icon: "◇",
-      theme: "evening",
-      stage: { bg: "library_evening", hide: "*" },
-      text: [
-        "古い新聞なら図書室にある、と聞いて、私は旧校舎の図書室へ向かった。",
-        "西日の差す閲覧席に、三年生の先輩がひとり座っていた。",
-        say("tsukasa", "……閉館は五時だ。探し物なら手短に", { chara: "tsukasa", expr: "normal" }),
-        "久遠司。図書委員の先輩だと、カウンターの名札で知った。冷たい声なのに、本を戻す手つきはやさしかった。",
-        say("tsukasa", "新聞なら三日分しか置いていない。それより前は閉架だ。……何を調べたい？"),
-        "――答えを、選ばなきゃ。"
-      ],
-      choices: [
-        { text: "「あの日の交差点のことを」と打ち明ける", next: "c_courtyard", effects: plus("tsukasa", 1) },
-        { text: "「やっぱりいいです」と引き下がる", next: "c_courtyard" }
-      ]
+      next: "c_courtyard"
     },
     c_courtyard: {
       title: "中庭",
-      chapter: "common",
+      chapter: "ch1",
       icon: "◇",
       theme: "day",
       stage: { bg: "courtyard", hide: "*" },
       text: [
-        "翌日の昼休み、中庭のベンチでお弁当を広げていると、一年生の男の子が駆け寄ってきた。",
-        say("yota", "先輩、それ玉子焼きですか！？　ひとつだけ……ひとつだけください！", { chara: "yota", expr: "smile" }),
-        "朝比奈陽太。人懐っこく笑う彼は、断る間もなく隣に座った。",
-        say("yota", "あ、もしかして噂の転校生の先輩？　事故に遭いかけたって。……大丈夫でした？", { expr: "normal" }),
-        "急に真剣になった声に、少しだけ驚いた。"
+        "昼休み。教室の輪から少しだけ逃げて、私は中庭のベンチでお弁当を広げた。",
+        "噴水の水音。花壇のチューリップ。膝の上の鞄で、鈴が風に小さく鳴った。",
+        say("yota", "――あ", { chara: "yota", expr: "normal" }),
+        "振り向くと、一年生のネクタイをした男の子が、植え込みの向こうで固まっていた。",
+        say("yota", "すみません、今の音……鈴ですか？"),
+        "鞄を持ち上げてみせると、彼はほっとしたように息を吐いた。",
+        say("yota", "びっくりした。前にもどこかで、同じ音を聞いた気がして", { expr: "smile" }),
+        "朝比奈陽太、と彼は名乗った。一年生。人懐っこく笑うと、断る間もなく隣に座った。",
+        say("yota", "で、先輩。それ、玉子焼きですよね？　ひとつだけ……ひとつだけください！"),
+        "さっきの、何かを探すみたいな目は、もうどこにもなかった。"
       ],
       choices: [
-        { text: "玉子焼きを分けてあげる", next: "c_search", effects: plus("yota", 1) },
-        { text: "「自分で食べたいの」と笑う", next: "c_search" }
+        { text: "玉子焼きを分けてあげる", next: "c_courtyard_after", effects: eff("yota", 1, flag("yota_share")) },
+        { text: "「自分で食べたいの」と笑う", next: "c_courtyard_after" }
       ]
     },
-    c_search: {
-      title: "探しもの",
-      chapter: "common",
+    c_courtyard_after: {
+      title: "予鈴",
+      chapter: "ch1",
       icon: "◇",
-      theme: "evening",
-      stage: { bg: "corridor_evening", hide: "*" },
-      text: [
-        "四人と知り合って、一週間が過ぎた。",
-        "助けてくれた人は、まだ見つからない。名乗り出る人もいないし、事故の届けも出ていなかった。",
-        "それでも、手がかりはあの制服だけじゃない。あの人の声。大丈夫、と言った、あの声。",
-        "今日の放課後は、どこを探そう。",
-        "――耳の奥で、また誰かが迷っている。私の代わりに。"
-      ],
-      choices: [
-        { text: "生徒会室で記録を調べる", next: "c_festival", effects: { vars: { aff: { ren: 1 } }, flags: { search: "ren" } } },
-        { text: "図書室で古い記事を探す", next: "c_festival", effects: { vars: { aff: { tsukasa: 1 } }, flags: { search: "tsukasa" } } },
-        { text: "中庭で一年生に聞いて回る", next: "c_festival", effects: { vars: { aff: { yota: 1 } }, flags: { search: "yota" } } },
-        { text: "教室で空くんに相談する", next: "c_festival", effects: { vars: { aff: { sora: 1 } }, flags: { search: "sora" } } }
-      ]
-    },
-    c_festival: {
-      title: "星見祭の準備",
-      chapter: "common",
-      icon: "◇",
-      theme: "evening",
-      stage: { bg: "festival" },
+      theme: "day",
       text: function (s) {
-        var met = {
-          ren: "生徒会室では、蓮先輩が遅くまで書類をめくってくれた。",
-          tsukasa: "図書室では、司先輩が黙って閉架の目録を出してくれた。",
-          yota: "中庭では、陽太くんが一年生を何人も連れてきてくれた。",
-          sora: "教室では、空くんが事故の時間と場所を地図に書き込んでくれた。"
-        };
-        var t = [met[s.flags.search] || "放課後の校舎を、私はひとりで歩き回った。"];
+        var t;
+        if (s.flags.yota_share) {
+          t = [
+            say("yota", "やった！　……んっ、甘い。先輩んちの玉子焼き、甘い派なんですね", { chara: "yota", expr: "smile" }),
+            "大げさなくらい幸せそうに食べる彼を見ていたら、私まで笑ってしまった。",
+            say("yota", "お礼に、困ったことがあったら何でも言ってください。一年の情報網、なめないでくださいね")
+          ];
+        } else {
+          t = [
+            say("yota", "えー、ケチ！　……なんて、うそです", { chara: "yota", expr: "normal" }),
+            say("yota", "先輩、いま笑いましたよね。じゃあ、それでいいです。玉子焼きより得した気がする", { expr: "smile" }),
+            "拗ねた顔は、一秒ももたなかった。"
+          ];
+        }
         t.push(
-          "手がかりは増えなかった。けれど、ひとりで探しているわけじゃないことが、少しうれしかった。",
-          "五月。学園は星見祭の準備で浮き立っていた。生徒会も、図書委員も、一年生も、二年B組も、誰もが私に手伝ってほしいと言う。",
-          "――誰と過ごそう。"
+          "予鈴が鳴った。立ち上がった陽太くんは、少しだけ声を落とした。",
+          say("yota", "そういえば先輩、今朝の交差点の……噂になってますよ。大丈夫でした？", { expr: "normal" }),
+          "急に真剣になった声に、少しだけ驚いた。私がうなずくと、彼は「よかった」とだけ言って、校舎へ走っていった。",
+          { text: "――前にもどこかで、同じ音を聞いた気がする。その言葉が、午後の授業のあいだ、ずっと耳に残っていた。", hide: "*" }
+        );
+        return t;
+      },
+      next: "c_council"
+    },
+    c_council: {
+      title: "生徒会室",
+      chapter: "ch1",
+      icon: "◇",
+      theme: "day",
+      stage: { bg: "council", hide: "*" },
+      text: [
+        "放課後。転入の書類を出しに、私は生徒会室を訪ねた。",
+        "ノックをすると、すぐに「どうぞ」と澄んだ声が返ってきた。",
+        say("ren", "ようこそ、星見学園へ。生徒会長の藤堂蓮です。書類はこちらで預かるよ", { chara: "ren", expr: "smile" }),
+        "絵本から抜け出した王子様みたいな人だった。机の上の書類は一枚の乱れもなく、言葉はどれも丁寧で、隙がない。",
+        say("ren", "今朝のこと、聞いているよ。交差点で事故に遭いかけたって。……怪我がなくて、本当によかった", { expr: "normal" }),
+        "事故の届けが出ていないか、聞いてみた。先輩は少し考えてから、首を振った。",
+        say("ren", "生徒会には、まだ何も。ただ、今朝は職員室の電話がずいぶん鳴っていたみたいだ。何か分かったら、知らせるよ"),
+        "そう言って書類を受け取った先輩の指先に、インクの染みが少しだけ残っていた。机の端には、栄養ドリンクの空き瓶が二本。",
+        "――この人に、何を言おう。"
+      ],
+      choices: [
+        { text: "「無理していませんか」と聞く", next: "c_council_after", effects: eff("ren", 1, flag("ren_ask")) },
+        { text: "書類を渡して、お礼だけ言う", next: "c_council_after" }
+      ]
+    },
+    c_council_after: {
+      title: "インクの染み",
+      chapter: "ch1",
+      icon: "◇",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.ren_ask) {
+          t = [
+            { text: "先輩の手が、一瞬だけ止まった。", chara: "ren", expr: "normal" },
+            say("ren", "……顔に出ていたかな"),
+            "指にインクが、と言うと、先輩は自分の指先を見下ろして、困ったように笑った。",
+            say("ren", "参ったな。初対面の人に見抜かれたのは初めてだ", { expr: "smile" }),
+            say("ren", "大丈夫。……と言いたいところだけど、ありがとう。少しだけ、肩の力が抜けた")
+          ];
+        } else {
+          t = [
+            say("ren", "どういたしまして。困ったことがあったら、いつでもおいで", { chara: "ren", expr: "smile" }),
+            "完璧な笑顔だった。完璧すぎて、どこにも手をかける場所がないみたいだった。",
+            "扉を閉める前に振り返ると、先輩はもう次の書類に向かっていた。"
+          ];
+        }
+        t.push(
+          { text: "廊下に出ると、窓の向こうで運動部の掛け声が響いていた。", hide: "*" },
+          "今朝、職員室で何本も鳴っていたという電話。――あの人のことも、誰かがどこかへ知らせたんだろうか。"
+        );
+        return t;
+      },
+      next: "c_library"
+    },
+    c_library: {
+      title: "図書室",
+      chapter: "ch1",
+      icon: "◇",
+      theme: "day",
+      stage: { bg: "library", hide: "*" },
+      text: [
+        "古い新聞なら図書室にある、と廊下ですれ違った先生が教えてくれた。私は渡り廊下を抜けて、旧校舎の図書室へ向かった。",
+        "高い窓から光が差しこむ閲覧席に、三年生の先輩がひとり座っていた。",
+        say("tsukasa", "……閉館は五時だ。探し物なら手短に", { chara: "tsukasa", expr: "normal" }),
+        "久遠司。図書委員の先輩だと、カウンターの名札で知った。冷たい声なのに、本を棚に戻す手つきはやさしかった。",
+        say("tsukasa", "新聞か。今朝の事故のことなら、載るとしても明日以降の地方版だ"),
+        "どうして事故のことを、と聞くより先に、先輩は窓の外へ目をやった。",
+        say("tsukasa", "あの交差点は、春になると事故の記事が増える。歩行者の青が短い。……ここに三年いれば、嫌でも覚える"),
+        say("tsukasa", "新聞は三日分しか開架に置いていない。それより前は閉架だ。――で、何を調べたい？"),
+        "――答えを、選ばなきゃ。"
+      ],
+      choices: [
+        { text: "「今朝、助けてくれた人を探していて」と打ち明ける", next: "c_library_after", effects: eff("tsukasa", 1, flag("tsukasa_told")) },
+        { text: "「やっぱりいいです」と引き下がる", next: "c_library_after" }
+      ]
+    },
+    c_library_after: {
+      title: "閲覧席",
+      chapter: "ch1",
+      icon: "◇",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.tsukasa_told) {
+          t = [
+            { text: "先輩は黙って最後まで聞いてくれた。相づちもなく、でも、一度も目をそらさずに。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "……顔も名前も分からない相手を、礼を言うためだけに探す、か"),
+            say("tsukasa", "非効率だな。――嫌いじゃない", { expr: "smile" }),
+            say("tsukasa", "記事が出たら、取っておく。三日過ぎたら閉架に回るから、そのときは俺に声をかけろ", { expr: "normal" })
+          ];
+        } else {
+          t = [
+            say("tsukasa", "そうか", { chara: "tsukasa", expr: "normal" }),
+            "それだけ言って、先輩はまた本に目を落とした。引き下がったのは私なのに、なんだか置いていかれた気がした。",
+            "カウンターの前を通り過ぎるとき、小さな声が背中に届いた。",
+            say("tsukasa", "……新聞は、逃げない。調べたくなったら、また来ればいい")
+          ];
+        }
+        t.push({ text: "図書室を出ると、廊下の窓の光が、少しずつ色を変えはじめていた。", hide: "*" });
+        return t;
+      },
+      next: "c_homeward"
+    },
+    c_homeward: {
+      title: "帰り道の交差点",
+      chapter: "ch1",
+      icon: "◇",
+      theme: "evening",
+      stage: { bg: "crossing_evening", hide: "*" },
+      text: [
+        "帰り道。気づくと私は、あの交差点の前に立っていた。",
+        "夕焼けが、横断歩道の白い線を赤く染めている。今朝ここで何があったのか、もう誰も気にしていないみたいに、車が流れていく。",
+        "信号待ちの人の中に、ひとりだけ、星見学園の制服の男子がいた。",
+        "鞄を肩にかけたまま、信号を見上げている。青に変わっても、渡らない。赤になって、また青になっても。",
+        say("sora", "……ん？", { chara: "sora", expr: "normal" }),
+        "目が合った。彼は私の制服を見て、それから鞄の鈴を見て、ほんの少しだけ眉を寄せた。",
+        say("sora", "あんた、もしかして転校生？　二年B組の"),
+        "うなずくと、彼はぱっと表情を崩した。",
+        say("sora", "やっぱり。俺、三島空。隣の席。今日はちょっと……サボった", { expr: "smile" }),
+        say("sora", "初日から隣が空席とか、さみしかったっしょ。明日はちゃんと行くから。購買の焼きそばパンの取り方とか、教えるわ"),
+        "軽い調子なのに、彼の目は、まだ信号のほうを向いていた。",
+        say("sora", "……ここ、歩行者の青が短いんだよ。今朝も、さ", { expr: "normal" }),
+        "言いかけて、彼は口をつぐんだ。",
+        say("sora", "……つか、あんたこそ。さっきからずっと、横断歩道ばっか見てるけど"),
+        "――今朝のことを、話そうか。耳の奥で、誰かが私と一緒に迷っている気がした。"
+      ],
+      choices: [
+        { text: "「今朝、ここで事故に遭いかけたの」と話す", next: "c_homeward_after", effects: eff("sora", 1, flag("told_sora")) },
+        { text: "「なんでもない」と笑ってごまかす", next: "c_homeward_after" }
+      ]
+    },
+    c_homeward_after: {
+      title: "青の短い信号",
+      chapter: "ch1",
+      icon: "◇",
+      theme: "evening",
+      text: function (s) {
+        var t;
+        if (s.flags.told_sora) {
+          t = [
+            { text: "空くんは、笑わなかった。", chara: "sora", expr: "normal" },
+            say("sora", "……そっか。怪我、ないんだな"),
+            "それだけ確かめるみたいに言って、彼は大きく息を吐いた。",
+            say("sora", "助けてくれたやつ、探してんの？　……なら、俺も手伝う。隣の席のよしみってことで", { expr: "smile" }),
+            "どうしてそこまで、と聞く前に、信号が青に変わった。",
+            say("sora", "ほら、青。渡るぞ。――ここの青、短いから")
+          ];
+        } else {
+          t = [
+            say("sora", "ふーん。ま、言いたくないなら聞かねえけど", { chara: "sora", expr: "normal" }),
+            "空くんは肩をすくめて、それから少しだけ真面目な声になった。",
+            say("sora", "でも、ここで立ち止まるなら、歩道の内側な。……この交差点、あんまり好きじゃないんだ"),
+            "信号が青に変わる。彼は、私が渡りきるまで、何も言わずに後ろを歩いてくれた。"
+          ];
+        }
+        t.push(
+          { text: "家に着いて、鞄から鈴のキーホルダーを外し、手のひらに載せた。", hide: "*" },
+          "顔も知らない。名前も知らない。分かっているのは、同じ学校の男子らしいことと、あの鈴の音だけ。",
+          "それでも、明日から探そう。――私の転校初日は、そうして終わった。"
+        );
+        return t;
+      },
+      next: "c_search"
+    },
+
+    // ===================================================================
+    //  第2章　恩人探し（ハブ）
+    // ===================================================================
+    c_search: {
+      title: "放課後の探しもの",
+      chapter: "ch2",
+      icon: "◇",
+      theme: "day",
+      stage: { bg: "corridor", hide: "*" },
+      onEnter: { vars: { day: 1 } },
+      text: function (s) {
+        if (s.vars.day >= 3) {
+          return [
+            "四月の終わり。校舎は、星見祭の準備でざわつきはじめていた。",
+            "準備が始まれば、放課後はきっと慌ただしくなる。ゆっくり探せるのは、たぶん今日が最後だ。",
+            "――今日は、誰のところへ行こう。"
+          ];
+        }
+        if (s.vars.day === 2) {
+          return [
+            "次の週。廊下の掲示板に、星見祭のポスターが貼り出された。",
+            "鈴の音は、まだ見つからない。昇降口で、渡り廊下で、誰かの鞄が鳴るたびに振り向いてしまう。",
+            "今日の放課後は、どこを探そう。"
+          ];
+        }
+        return [
+          "転校して数日。新しい教室にも、少しずつ慣れてきた。",
+          "助けてくれた人は、まだ見つからない。名乗り出る人もいないし、生徒会にも事故の届けは出ていないらしい。",
+          "それでも、ひとりきりで探さなくてもいい気がした。この学校には、話を聞いてくれる人たちがいる。",
+          "今日の放課後は、誰のところへ行こう。",
+          "――耳の奥で、また誰かが迷っている。私と一緒に。"
+        ];
+      },
+      choices: [
+        {
+          text: "生徒会室の蓮先輩をたずねる",
+          next: function (s) {
+            return s.flags.done_ren1 ? "ren_2" : "ren_1";
+          },
+          requires: function (s) {
+            return !s.flags.done_ren2;
+          }
+        },
+        {
+          text: "図書室の司先輩をたずねる",
+          next: function (s) {
+            return s.flags.done_tsukasa1 ? "tsukasa_2" : "tsukasa_1";
+          },
+          requires: function (s) {
+            return !s.flags.done_tsukasa2;
+          }
+        },
+        {
+          text: "中庭の陽太くんをたずねる",
+          next: function (s) {
+            return s.flags.done_yota1 ? "yota_2" : "yota_1";
+          },
+          requires: function (s) {
+            return !s.flags.done_yota2;
+          }
+        },
+        {
+          text: "教室に残っている空くんに声をかける",
+          next: function (s) {
+            return s.flags.done_sora1 ? "sora_2" : "sora_1";
+          },
+          requires: function (s) {
+            return !s.flags.done_sora2;
+          }
+        },
+        { text: "ひとりで校内を探す", next: "c_search_alone" }
+      ]
+    },
+    c_search_alone: {
+      title: "ひとりの放課後",
+      chapter: "ch2",
+      icon: "◇",
+      theme: "day",
+      stage: { bg: "corridor", hide: "*" },
+      text: [
+        "誰かに頼るのは、なんだか違う気がした。私は鞄を持って、ひとりで校舎を歩いた。",
+        "職員室の前。昇降口の落とし物の箱。運動部の部室が並ぶ、渡り廊下の先。",
+        "鈴のキーホルダーを付けた鞄は、思っていたより多かった。そのたびに耳を澄ませて、そのたびに、違う、と思った。",
+        "下校のチャイムが鳴るころには、足が棒みたいになっていた。",
+        "見つからなかった。でも、探すのをやめようとは思わなかった。"
+      ],
+      next: afterEvent
+    },
+
+    // ---------- 蓮 ①：生徒会室の資料整理（真面目さと不器用さ） ----------
+    ren_1: {
+      title: "資料の山",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      stage: { bg: "council", hide: "*" },
+      onEnter: { flags: { done_ren1: true } },
+      text: [
+        "生徒会室の扉は、半分開いたままだった。",
+        "ノックしようと手を上げたところで、中から、紙の束が雪崩を起こす音がした。",
+        { text: "そっとのぞくと、蓮先輩が床に膝をついて、散らばった書類を拾い集めていた。", chara: "ren", expr: "normal" },
+        say("ren", "……ああ、君か。見なかったことにしてくれると、助かるな"),
+        "机の上にも床の上にも、段ボール箱が積み上がっている。どの箱にも、几帳面な字で『星見祭』と年度が書いてあった。",
+        say("ren", "過去十年分の星見祭の記録を、今週中に年度ごとにまとめ直すことになってね。ほかの役員は、部活の大会で出払っているんだ"),
+        say("ren", "それと、事故の件。職員室に、あの朝の記録の写しをもらえないか頼んでみた。まだ返事はないけど", { expr: "smile" }),
+        "笑顔はいつもどおり完璧だった。けれど、膝のそばに落ちた書類は、三枚とも上下が逆さまだった。",
+        "――どうしよう。"
+      ],
+      choices: [
+        { text: "「床のぶんから、一緒に拾います」としゃがむ", next: "ren_1_mid", effects: eff("ren", 1, flag("ren1_kneel")) },
+        { text: "「会長でも、ものを落とすんですね」と笑う", next: "ren_1_mid" }
+      ]
+    },
+    ren_1_mid: {
+      title: "年度の背表紙",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.ren1_kneel) {
+          t = [
+            { text: "私が隣にしゃがむと、先輩は少しだけ目を丸くした。", chara: "ren", expr: "normal" },
+            "同じ紙に、二人の手が同時に伸びる。先輩はすぐに手を引いて、私に譲った。",
+            say("ren", "……君は、こういうとき笑わないんだね"),
+            say("ren", "たいていの人は、笑うか、見なかったふりをするか、どちらかなんだ。会長でも失敗するんですね、って", { expr: "smile" }),
+            "拾い終えた書類を、先輩は角をきっちりそろえて机に置いた。その手つきだけは、いつもの先輩だった。"
+          ];
+        } else {
+          t = [
+            say("ren", "……そうだね。会長失格だ", { chara: "ren", expr: "smile" }),
+            "先輩は、私が言い終わるより早く笑顔を作って、残りの書類をひとりで拾い上げた。",
+            "一枚、二枚、三枚。速くて、正確で、どこにも手を出す隙がない。",
+            "気づくと私は、空の段ボール箱を抱えたまま、扉のそばに立っているだけになっていた。",
+            say("ren", "せっかく来てくれたんだ。よければ、読み上げを手伝ってもらえるかな", { expr: "normal" })
+          ];
+        }
+        t.push(
+          "それから二人で、箱をひとつずつ開けていった。私が年度と行事の名前を読み上げて、先輩がファイルに綴じる。",
+          "先輩の仕事は、驚くほど丁寧だった。ファイルの背表紙は定規で測ったようにそろい、付箋は色ごとに意味が決まっている。",
+          "ただ、丁寧すぎた。一枚綴じるたびに、先輩はそれを三回確かめる。三回確かめて、それでも不安そうに、もう一度ページをめくる。",
+          say("ren", "間違えるのが、怖いんだ。……いや、なんでもない", { expr: "normal" }),
+          "そう言って先輩が棚に戻したファイルの背表紙を見て、私は手を止めた。",
+          "『第二十三回』のファイルに、『第三十二回』の進行表が綴じてある。数字が、ちょうど逆さまだった。",
+          "――言おうか。"
         );
         return t;
       },
       choices: [
-        { text: "四人みんなの手伝いを少しずつする", next: "c_branch", effects: { vars: { aff: { ren: 1, tsukasa: 1, yota: 1, sora: 1 } }, flags: { festival: "all" } } },
-        { text: "生徒会の看板づくりを手伝う", next: "c_branch", effects: { vars: { aff: { ren: 1 } }, flags: { festival: "ren" } } },
-        { text: "図書委員の古本市を手伝う", next: "c_branch", effects: { vars: { aff: { tsukasa: 1 } }, flags: { festival: "tsukasa" } } },
-        { text: "一年生の屋台を手伝う", next: "c_branch", effects: { vars: { aff: { yota: 1 } }, flags: { festival: "yota" } } },
-        { text: "二年B組の展示を手伝う", next: "c_branch", effects: { vars: { aff: { sora: 1 } }, flags: { festival: "sora" } } }
+        { text: "「ここ、数字が逆になってます」とそっと見せる", next: "ren_1_after", effects: eff("ren", 1, flag("ren1_fix")) },
+        { text: "気づかなかったふりをして、次の箱を開ける", next: "ren_1_after" }
       ]
     },
-    c_branch: {
-      title: "後夜祭の前",
-      chapter: "common",
-      icon: "◇",
-      theme: "night",
-      fx: "motes",
-      stage: { bg: "festival" },
+    ren_1_after: {
+      title: "半分ずつ",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.ren1_fix) {
+          t = [
+            { text: "先輩は、私の指さした背表紙を見て、それから自分の手元を見た。", chara: "ren", expr: "normal" },
+            "耳が、見る見るうちに赤くなっていく。",
+            say("ren", "……三回確かめたのに"),
+            say("ren", "ありがとう。助かった。――言ってくれて、助かったよ", { expr: "smile" }),
+            "先輩は進行表を外して、正しいファイルに綴じ直した。それから、少し迷うように、私のほうへペンを差し出した。",
+            say("ren", "半分ずつにしよう。君が綴じて、僕が確かめる。……一回だけ確かめる。約束する"),
+            "その日、先輩が同じページをめくり直したのは、本当に一回ずつだった。"
+          ];
+        } else {
+          t = [
+            "次の箱を開けて、読み上げを続けた。",
+            { text: "しばらくして、先輩がふと手を止めた。棚のファイルを抜き出して、黙って進行表を綴じ直す。", chara: "ren", expr: "normal" },
+            say("ren", "……気づいていたよね、君"),
+            "答えられずにいると、先輩は困ったように笑った。",
+            say("ren", "ありがとう、と言うべきなんだろうな。気づかないふりをしてくれて", { expr: "smile" }),
+            "やさしい声だった。なのに、先輩と私のあいだに、ガラスが一枚はさまったような気がした。"
+          ];
+        }
+        t.push(
+          { text: "下校のチャイムが鳴るころ、箱は三つ片付いていた。事故の記録の写しは、まだ届いていない。", hide: "*" },
+          "帰りぎわ、先輩は窓から屋上を見上げて、小さく笑った。「星見祭の進行表、まだ白紙なんだ」"
+        );
+        return t;
+      },
+      next: afterEvent
+    },
+
+    // ---------- 蓮 ②：屋上で星見祭の進行表（救急車の連絡・人前が苦手な素顔） ----------
+    ren_2: {
+      title: "屋上の進行表",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      stage: { bg: "rooftop", hide: "*" },
+      onEnter: { flags: { done_ren2: true } },
       text: function (s) {
         var t = [
-          "星見祭の一日目が終わった。校庭ではキャンプファイヤーの準備が始まっている。",
-          "スマートフォンが四回、続けて震えた。四人から、それぞれに。",
-          "『少し話せる？』――同じ言葉が、四つ。"
+          "生徒会室の机に、『屋上にいます』と書いた付箋が貼ってあった。",
+          "階段をのぼって扉を開けると、春の風が吹きこんできた。",
+          { text: "蓮先輩は手すりにもたれて、白い紙をクリップボードに挟んでいた。星見祭の進行表だ。", chara: "ren", expr: "normal" }
         ];
-        if (s.vars.aff.ren >= HAREM_MIN && s.vars.aff.tsukasa >= HAREM_MIN && s.vars.aff.yota >= HAREM_MIN && s.vars.aff.sora >= HAREM_MIN) t.push("誰かひとりを選ぶなんて、今の私にはできない気がした。――四人とも、大切だった。");
-        t.push("助けてくれたあの人を探していたはずなのに、気づけば、私の胸は別の名前でいっぱいだった。", "――どこへ行こう。");
+        if (s.flags.ren1_fix) t.push(say("ren", "来てくれたんだ。……今日は、確かめる係をお願いしてもいいかな", { expr: "smile" }));
+        else t.push(say("ren", "ああ、来てくれたんだ。散らかった生徒会室より、ここのほうが落ち着くと思ってね", { expr: "smile" }));
+        t.push(
+          "進行表の端に、鉛筆で小さく書きこみがあった。『開会の挨拶　会長』。その横に、何度も消した跡。",
+          say("ren", "ここには、挨拶の練習をしに来るんだ。誰にも聞かれないから", { expr: "normal" }),
+          say("ren", "……人前に立つのは、実はあまり得意じゃない。マイクの前に立つと、手が震える。全校の前で話すときは、いつも原稿を握りつぶしそうになるんだ"),
+          "クリップボードを持つ先輩の指先が、今も少しだけ白くなっていた。",
+          "――何と言おう。"
+        );
         return t;
       },
       choices: [
-        { text: "屋上の蓮先輩のところへ", next: "ren_1" },
-        { text: "図書室の司先輩のところへ", next: "tsukasa_1" },
-        { text: "中庭の陽太くんのところへ", next: "yota_1" },
-        { text: "教室の空くんのところへ", next: "sora_1" },
-        {
-          text: "四人のところへ",
-          next: "h_1",
-          requires: function (s) {
-            return s.vars.aff.ren >= HAREM_MIN && s.vars.aff.tsukasa >= HAREM_MIN && s.vars.aff.yota >= HAREM_MIN && s.vars.aff.sora >= HAREM_MIN;
-          }
+        { text: "「練習、聞かせてください」と頼む", next: "ren_2_mid", effects: eff("ren", 1, flag("ren2_listen")) },
+        { text: "「先輩なら、きっと大丈夫ですよ」と励ます", next: "ren_2_mid" }
+      ]
+    },
+    ren_2_mid: {
+      title: "あの朝の連絡",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.ren2_listen) {
+          t = [
+            { text: "先輩は少し迷ってから、手すりを背にして立った。", chara: "ren", expr: "normal" },
+            say("ren", "……みなさん、こんばんは。今年も、星見祭の夜がやってきました"),
+            "声は、途中で二回つまずいた。三回目で、最後まで言えた。",
+            "私が拍手をすると、先輩は顔を覆って、しばらく動かなかった。",
+            say("ren", "人に聞かせたのは、初めてだ。……思っていたより、ずっと恥ずかしいね", { expr: "smile" })
+          ];
+        } else {
+          t = [
+            say("ren", "……ありがとう。みんな、そう言ってくれるんだ", { chara: "ren", expr: "smile" }),
+            "先輩はきれいに笑って、進行表に目を戻した。",
+            "励ましたつもりだった。けれど、その笑顔は、生徒会室で初めて会った日と同じ形をしていた。",
+            say("ren", "大丈夫でいなきゃいけないんだ、会長だからね", { expr: "normal" })
+          ];
         }
+        t.push(
+          // 一枚絵：風に舞う進行表と、あの朝を打ち明ける先輩（場面の終わりまで。絵の間は立ち絵を出さないので expr を付けない）
+          { text: "風が、進行表の白い紙をぱたぱたと鳴らした。先輩は、ふと声を落とした。", cg: "cg_ren2", hide: "*" },
+          say("ren", "それと、君に話しておきたいことがある。あの朝のことだ"),
+          say("ren", "あの時間、僕は生徒会室にいた。そこへ職員室から連絡が回ってきたんだ。交差点に救急車が来ている、うちの生徒かもしれない、って"),
+          say("ren", "名簿を持ってくるように言われて、二年の名簿を職員室へ運んだ。……でも、誰だったのかは教えてもらえなかった"),
+          say("ren", "だから――君を助けたのは、僕じゃない。……残念だな。僕だったら、よかったのに"),
+          "完璧な人の声が、ほんの少しだけ揺れていた。",
+          "救急車。あの朝、誰かが運ばれていた。",
+          "――何と言おう。耳の奥で、誰かが息をひそめている。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「完璧じゃなくていいと思います」と伝える", next: "ren_2_after", effects: eff("ren", 1, flag("ren2_honest")) },
+        { text: "何も言わず、隣で進行表をのぞきこむ", next: "ren_2_after" }
+      ]
+    },
+    ren_2_after: {
+      title: "白い紙",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.ren2_honest) {
+          t = [
+            { text: "先輩は、しばらく黙っていた。", chara: "ren", expr: "normal" },
+            say("ren", "……そんなことを言われたら、困るな", { expr: "smile" }),
+            say("ren", "完璧じゃない僕を、君には見せたくなってしまう"),
+            "先輩は進行表を手すりの上に置くと、鉛筆で『開会の挨拶　会長』の横に、小さく書き足した。『練習済み』。",
+            say("ren", "残りの空白、一緒に埋めてくれる？　君がいると、白い紙が怖くない")
+          ];
+        } else {
+          t = [
+            { text: "私は手すりにもたれて、先輩の手元をのぞきこんだ。", chara: "ren", expr: "normal" },
+            "先輩はしばらく黙って鉛筆を動かしていたけれど、やがて一か所で手を止めた。",
+            say("ren", "……ここ、時間が足りないと思う？"),
+            "うなずくと、先輩は五分だけ時間を足した。初めて、先輩が私に意見を聞いた。",
+            "それきり、二人とも口をきかなかった。けれど、進行表の空白は、ひとつずつ埋まっていった。"
+          ];
+        }
+        t.push(
+          { text: "日が傾くころ、進行表は最後の行まで埋まった。", hide: "*" },
+          "救急車で運ばれた生徒のことは、それ以上分からなかった。屋上の手すりは、夕方の風でひんやりしていた。"
+        );
+        return t;
+      },
+      next: afterEvent
+    },
+    // ---------- 司 ①：閉架書庫の整理（静かな距離の縮まり方） ----------
+    tsukasa_1: {
+      title: "閉架の整理",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      stage: { bg: "archive", hide: "*" },
+      onEnter: { flags: { done_tsukasa1: true } },
+      text: [
+        "放課後の図書室に入ると、カウンターの司先輩が顔も上げずに言った。",
+        { text: "「……ちょうどいい。手を貸せ。委員が一人休んだ」", speaker: "tsukasa", chara: "tsukasa", expr: "normal" },
+        "連れていかれたのは、図書室の奥の、鍵のかかった扉の向こうだった。閉架書庫。古い紙と、乾いた埃のにおいがする。",
+        say("tsukasa", "棚卸しだ。台帳の番号と、棚の本を一冊ずつ照らし合わせる。合わない本は抜いて、ここに積む"),
+        "説明はそれだけだった。先輩は台帳を開いて、すぐに作業を始めた。",
+        "背表紙のラベルを読み、台帳に印を付け、次の本へ。先輩の指は、迷いなく棚の上を進んでいく。",
+        "古い暖房の管が、ときどき、かこん、と鳴った。それ以外の音は、ページと紙の擦れる音だけだった。",
+        "――どうしよう。"
+      ],
+      choices: [
+        { text: "黙って、先輩の手の速さに合わせる", next: "tsukasa_1_mid", effects: eff("tsukasa", 1, flag("tsukasa1_quiet")) },
+        { text: "「この棚は、何の本ですか」と話しかける", next: "tsukasa_1_mid" }
+      ]
+    },
+    tsukasa_1_mid: {
+      title: "古い貸出カード",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.tsukasa1_quiet) {
+          t = [
+            "私は先輩の隣の棚に回って、同じように番号を読みはじめた。",
+            { text: "最初はずれていた二人の手の音が、十冊目くらいで、同じ間合いになった。", chara: "tsukasa", expr: "normal" },
+            "先輩が印を付ける。私が次の本を抜く。言葉はひとつもないのに、不思議と息が合っていた。",
+            say("tsukasa", "……速いな。前の学校でもやっていたのか"),
+            "首を振ると、先輩は台帳に目を落としたまま、ほんの少しだけ口の端を上げた。"
+          ];
+        } else {
+          t = [
+            { text: "先輩は手を止めずに、短く答えた。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "四百番台。自然科学だ。……手を動かせ"),
+            "それきりだった。私は慌てて台帳をのぞきこんだ。",
+            "けれど、しばらくすると、先輩がぽつりと付け足した。",
+            say("tsukasa", "四四〇は天文学。この学校で、いちばん借りられない棚だ")
+          ];
+        }
+        t.push(
+          "いちばん上の段は、踏み台に乗らないと届かなかった。",
+          "背伸びをした拍子に、古い踏み台がぎしりと傾く。――次の瞬間には、先輩の手が踏み台の脚を押さえていた。",
+          say("tsukasa", "危ない。……上は俺がやる。君は下から読め", { expr: "normal" }),
+          "支えられたのは踏み台で、私じゃない。なのに、心臓がうるさかった。",
+          "棚から下ろした一冊は、古い星の図鑑だった。裏表紙のポケットに、色あせた貸出カードが残っている。",
+          "いちばん下の行に、見覚えのある字があった。『久遠司　一年』。丸い字だった。",
+          "――このカードを、どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「先輩も、この本を借りたんですね」とカードを見せる", next: "tsukasa_1_after", effects: eff("tsukasa", 1, flag("tsukasa1_card")) },
+        { text: "カードを黙って、ポケットに戻す", next: "tsukasa_1_after" }
+      ]
+    },
+    tsukasa_1_after: {
+      title: "製本中",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.tsukasa1_card) {
+          t = [
+            { text: "先輩は、差し出されたカードを見て、珍しく言葉に詰まった。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "……一年のとき、閉館まで読んでいた。家に帰りたくない日が、何日かあった"),
+            say("tsukasa", "誰にも言うな。この棚のことは、委員の中でも俺しか知らない", { expr: "smile" }),
+            "先輩はカードを丁寧にポケットへ戻して、図鑑を元の場所ではなく、手前の、手の届く段に差した。"
+          ];
+        } else {
+          t = [
+            "私はカードを、そっとポケットに戻した。",
+            { text: "先輩は何も言わなかった。けれど、図鑑を棚に戻すとき、背表紙を一度だけ指でなぞっていた。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "……助かった。一人なら、あと二日かかっていた")
+          ];
+        }
+        t.push(
+          say("tsukasa", "それと、例の新聞だ。四月の分は、今は綴じ直しに出している。戻ってきたら、読ませてやる", { expr: "normal" }),
+          { text: "書庫を出ると、図書室の窓の光が、すっかり傾いていた。", hide: "*" },
+          "閉架の鍵を回す先輩の手つきは、本を棚に戻すときと同じくらい、やさしかった。"
+        );
+        return t;
+      },
+      next: afterEvent
+    },
+
+    // ---------- 司 ②：古い新聞記事（情報と気遣い。「私じゃない」違和感に最初に気づく人） ----------
+    tsukasa_2: {
+      title: "四月の地方版",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      stage: { bg: "library", hide: "*" },
+      onEnter: { flags: { done_tsukasa2: true } },
+      text: function (s) {
+        var t = ["閉館まぎわの図書室には、もう誰もいなかった。"];
+        if (s.flags.tsukasa1_quiet) t.push({ text: "閲覧席の机に、綴じ直された新聞の束が置いてあった。その横に、私のぶんの椅子が引いてある。", chara: "tsukasa", expr: "normal" });
+        else t.push({ text: "閲覧席の机に、綴じ直された新聞の束が置いてあった。司先輩は、その前で腕を組んでいた。", chara: "tsukasa", expr: "normal" });
+        t.push(
+          say("tsukasa", "戻ってきた。……先に目を通した。載っていた。小さい記事だ"),
+          "先輩は、新聞の束に手を置いたまま、開こうとしなかった。",
+          say("tsukasa", "見るかどうかは、君が決めろ。見なくてもいい。事故の記事は、読んで楽しいものじゃない"),
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「一緒に見てください」と頼む", next: "tsukasa_2_mid", effects: eff("tsukasa", 1, flag("tsukasa2_together")) },
+        { text: "「ひとりで読みます」と新聞を受け取る", next: "tsukasa_2_mid" }
+      ]
+    },
+    tsukasa_2_mid: {
+      title: "けが人あり",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.tsukasa2_together) {
+          t = [
+            { text: "先輩は黙って隣の椅子を引き、新聞の束を二人のあいだに置いた。", chara: "tsukasa", expr: "normal" },
+            "めくるのは先輩の役目だった。目的のページの手前で、先輩は一度だけ私の顔を見た。"
+          ];
+        } else {
+          t = [
+            { text: "先輩は「そうか」とだけ言って、カウンターへ戻った。", chara: "tsukasa", expr: "normal" },
+            "ひとりでページをめくる。紙の音が、静かな図書室にやけに大きく響いた。"
+          ];
+        }
+        t.push(
+          "四月の地方版。社会面のいちばん下に、小さな、小さな記事があった。",
+          "『朝の交差点で事故　けが人あり』。登校時間帯に、歩行者がトラックと接触し、病院へ運ばれた。――それだけ。名前も、学校名もない。",
+          "読み終えた瞬間、足元がすうっと冷たくなった。",
+          // 一枚絵：書架のあいだに立つ先輩（場面の終わりまで。絵の間は立ち絵を出さない）
+          { text: "気づくと、先輩がすぐそばに立っていた。", cg: "cg_tsukasa2", hide: "*" },
+          say("tsukasa", "……顔色が悪い。座っていろ"),
+          "先輩は私の前に、紙コップの水を置いた。それから、窓の外を見たまま、言葉を選ぶように言った。",
+          say("tsukasa", "前から思っていた。君は、あの朝のことを話すとき、自分のことなのに、誰かから聞いた話みたいな顔をする"),
+          "返事が、出てこなかった。そんなことはない、と言おうとして、喉の奥で言葉がほどけた。",
+          "――何と答えよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「……自分でも、ときどき分からなくなるんです」と打ち明ける", next: "tsukasa_2_after", effects: eff("tsukasa", 1, flag("tsukasa2_honest")) },
+        { text: "「気のせいですよ」と笑ってみせる", next: "tsukasa_2_after" }
+      ]
+    },
+    tsukasa_2_after: {
+      title: "記事の写し",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.tsukasa2_honest) {
+          t = [
+            { text: "先輩は、笑わなかった。驚いた顔も、しなかった。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "分からないなら、分からないままでいい"),
+            say("tsukasa", "ここは図書室だ。答えの出ない本も、置いてある。……無理に結論を出すな", { expr: "smile" }),
+            "そう言って先輩は、記事の載ったページに、自分の栞をそっと挟んだ。"
+          ];
+        } else {
+          t = [
+            { text: "先輩は、しばらく私の顔を見ていた。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "……そうか。なら、いい"),
+            "それ以上は、聞かれなかった。聞かれなかったことに、ほっとしている自分がいた。",
+            "先輩はカウンターに戻ると、背中を向けたまま言った。",
+            say("tsukasa", "気のせいでも、顔色が悪いのは本当だ。今日は早く帰れ")
+          ];
+        }
+        t.push(
+          { text: "記事を写したメモを、私は生徒手帳に挟んだ。", hide: "*" },
+          "けが人あり。――私は無事だった。なら、病院へ運ばれた『けが人』は、誰だったんだろう。"
+        );
+        return t;
+      },
+      next: afterEvent
+    },
+    // ---------- 陽太 ①：中庭で落とし物探し（鈴の音に反応する彼） ----------
+    yota_1: {
+      title: "中庭の落とし物",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      stage: { bg: "courtyard", hide: "*" },
+      onEnter: { flags: { done_yota1: true } },
+      text: [
+        "中庭に出ると、陽太くんが植え込みの前にしゃがみこんでいた。",
+        say("yota", "あ、先輩！　ちょうどよかった。友だちが家の鍵を落としたって言うから、探してるんです", { chara: "yota", expr: "normal" }),
+        say("yota", "そいつ、部活で抜けられなくて。鍵がないと家に入れないって、半泣きで"),
+        "自分のことみたいに眉を下げる陽太くんの隣に、私もしゃがんだ。",
+        "二人で花壇の縁をのぞきこむ。チューリップの葉をかき分けたとき、膝の上の鞄で、鈴が鳴った。",
+        "陽太くんの肩が、びくりと跳ねた。",
+        say("yota", "……あ、すみません。なんでもないです", { expr: "smile" }),
+        "笑ってごまかす声が、少しだけ震えていた。初めて会った日も、彼はこの音に振り向いた。",
+        "――どうしよう。"
+      ],
+      choices: [
+        { text: "「この音、苦手？」とそっと聞く", next: "yota_1_mid", effects: eff("yota", 1, flag("yota1_ask")) },
+        { text: "鈴を、鞄の内ポケットにしまう", next: "yota_1_mid" }
+      ]
+    },
+    yota_1_mid: {
+      title: "噴水の裏",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.yota1_ask) {
+          t = [
+            { text: "陽太くんは、少しのあいだ黙って、花壇の土を指でなぞっていた。", chara: "yota", expr: "normal" },
+            say("yota", "苦手、っていうか。……前にもどこかで、同じ音を聞いた気がするんです"),
+            say("yota", "どこでだったか、思い出せそうで思い出せなくて。だから、鳴るたびに、つい振り向いちゃう"),
+            say("yota", "変ですよね。でも、聞いてくれて、ちょっとうれしかったです", { expr: "smile" })
+          ];
+        } else {
+          t = [
+            "私が鈴を内ポケットにしまうと、音はくぐもって聞こえなくなった。",
+            { text: "陽太くんは、それをじっと見ていた。", chara: "yota", expr: "sad" },
+            say("yota", "……気、つかわせちゃいましたね。すみません"),
+            say("yota", "前にもどこかで、同じ音を聞いた気がするってだけなんです。ほんとに、それだけ", { expr: "smile" }),
+            "笑顔はすぐに戻った。でも、それきり彼は、鈴のことを口にしなかった。"
+          ];
+        }
+        t.push(
+          "鍵は、なかなか見つからなかった。",
+          "ベンチの下、自転車置き場の横、噴水のまわり。日が少し傾いて、陽太くんの声から元気がなくなりかけたころ。",
+          "風が吹いて、どこかで、ちりん、と小さな音がした。私の鈴じゃない。もっと高くて、細い音。",
+          { text: "「――噴水の裏だ！」", speaker: "yota", expr: "normal" },
+          "陽太くんが駆けだした。噴水の縁の陰に、小さな鈴のついた鍵が引っかかっていた。",
+          say("yota", "あった！　先輩、あった！　……鈴の音って、こういうとき便利ですね", { expr: "smile" }),
+          "鍵を握りしめて、陽太くんは私の隣にどさりと腰を下ろした。",
+          say("yota", "先輩、明日もここ来てくれます？　来てくれないと、僕、拗ねますよ"),
+          "――どう答えよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「明日も来るね」と笑う", next: "yota_1_after", effects: eff("yota", 1, flag("yota1_promise")) },
+        { text: "「考えておく」とはぐらかす", next: "yota_1_after" }
+      ]
+    },
+    yota_1_after: {
+      title: "立てかけた小指",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.yota1_promise) {
+          t = [
+            say("yota", "ほんとですか！　やった、約束ですよ", { chara: "yota", expr: "smile" }),
+            "陽太くんは小指を立てかけて、途中でやめた。",
+            say("yota", "……指切りは、また今度。重いって思われたら困るんで"),
+            "照れたように笑って、彼は立てかけた小指を、ポケットの中にしまった。"
+          ];
+        } else {
+          t = [
+            say("yota", "えー、ずるい。……でも、考えてくれるなら、待ってます", { chara: "yota", expr: "normal" }),
+            "陽太くんは口をとがらせて、すぐに笑った。その笑顔が、さっきの震えた声を、上から塗りつぶしたように見えた。"
+          ];
+        }
+        t.push(
+          { text: "鍵を届けに走っていく背中を、私はベンチから見送った。", hide: "*" },
+          "前にも同じ音を聞いた気がする。――どこで聞いたのか、今日も聞きそびれてしまった。"
+        );
+        return t;
+      },
+      next: afterEvent
+    },
+
+    // ---------- 陽太 ②：噴水の前で兄の話（重い話を笑顔で隠す彼） ----------
+    yota_2: {
+      title: "噴水の前",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      stage: { bg: "courtyard", hide: "*" },
+      onEnter: { flags: { done_yota2: true } },
+      text: function (s) {
+        var t = ["放課後の中庭は、いつもより静かだった。"];
+        if (s.flags.yota1_promise) t.push("約束どおり来たよ、と言うつもりだった。でも、噴水の前のベンチを見て、言葉が止まった。");
+        else t.push("噴水の前のベンチを見て、私は足を止めた。");
+        t.push(
+          { text: "陽太くんが、ひとりで座っていた。誰とも話さず、何も食べず、ただ噴水の水を見ていた。", chara: "yota", expr: "sad" },
+          "いつも誰かの輪の真ん中にいる彼が、ひとりでいるところを、私は初めて見た。",
+          "ベンチの端には、小さな花束が置いてあった。白い花ばかりの、お店で買ったばかりのような花束。",
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "黙って、隣に座る", next: "yota_2_mid", effects: eff("yota", 1, flag("yota2_sit")) },
+        { text: "「どうしたの、元気ないね」と明るく声をかける", next: "yota_2_mid" }
+      ]
+    },
+    yota_2_mid: {
+      title: "兄の鈴",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.yota2_sit) {
+          t = [
+            "私は何も言わずに、ベンチの反対の端に腰を下ろした。",
+            { text: "噴水の水音だけが続いた。しばらくして、陽太くんのほうから口を開いた。", chara: "yota", expr: "sad" },
+            say("yota", "……先輩、何も聞かないんですね"),
+            say("yota", "そういうの、ずるいです。聞かれないと、話したくなっちゃう")
+          ];
+        } else {
+          t = [
+            { text: "陽太くんは、ぱっと顔を上げた。一秒もかからずに、いつもの笑顔になっていた。", chara: "yota", expr: "smile" },
+            say("yota", "えー、元気ですよ！　ちょっと、ぼーっとしてただけです"),
+            "その早さが、かえって痛かった。私が花束を見ると、彼の笑顔が、ゆっくりと崩れた。",
+            say("yota", "……ばれちゃいました？", { expr: "sad" })
+          ];
+        }
+        t.push(
+          say("yota", "今日、兄ちゃんの月命日なんです。小三のとき、兄ちゃん、事故で", { expr: "sad" }),
+          say("yota", "登校中に、車にはねられて。……兄ちゃんの鞄にも、鈴が付いてたんです。先輩の鈴と、ちょっと似た音の"),
+          "前にもどこかで、同じ音を聞いた気がする。――あの言葉の意味が、やっと分かった。",
+          say("yota", "僕、ほんとは甘えてるふりしてるだけなんです。誰かのそばにいないと、置いていかれそうで怖いから"),
+          say("yota", "だから、先輩が事故に遭いかけたって聞いたとき……すごく、怖かった"),
+          "いつも明るい声が、ほんの少しかすれていた。",
+          // 一枚絵：噴水の縁で笑う陽太（場面の終わりまで）
+          { text: "噴水の水が、陽の光を跳ね返してきらきらしている。こんなにまぶしい場所で、彼はずっとひとりで笑っていたんだろうか。", cg: "cg_yota2", hide: "*" },
+          "――何と言おう。耳の奥で、誰かが答えを待っている。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「怖いなら、怖いって言っていいよ」と手を握る", next: "yota_2_after", effects: eff("yota", 1, flag("yota2_hold")) },
+        { text: "黙って、頭をなでる", next: "yota_2_after" }
+      ]
+    },
+    yota_2_after: {
+      title: "水の音",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.yota2_hold) {
+          t = [
+            { text: "陽太くんは、握られた手をじっと見て、それから、ぎゅっと握り返してきた。", chara: "yota", expr: "sad" },
+            say("yota", "……怖いです。先輩がいなくなるの、たぶん、すごく怖い"),
+            say("yota", "言っちゃった。……でも、ちょっと楽になりました", { expr: "smile" }),
+            "握った手は、思っていたより大きくて、少しだけ冷たかった。"
+          ];
+        } else {
+          t = [
+            { text: "陽太くんは、くすぐったそうに目を細めた。", chara: "yota", expr: "normal" },
+            say("yota", "先輩、それ、子ども扱いですよね？　……今日だけ、許します", { expr: "smile" }),
+            "それきり、彼はお兄さんの話をしなかった。花束を膝に載せて、また噴水を見ていた。"
+          ];
+        }
+        t.push(
+          { text: "下校のチャイムが鳴るまで、二人で噴水の水音を聞いていた。", hide: "*" },
+          "帰りぎわ、陽太くんは花束を抱えて、「兄ちゃんに、先輩のこと話してきます」と笑った。今度の笑顔は、塗りつぶしたものじゃなかった。"
+        );
+        return t;
+      },
+      next: afterEvent
+    },
+    // ---------- 空 ①：放課後の教室で星見祭の署名集め ----------
+    sora_1: {
+      title: "放課後の教室",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      stage: { bg: "classroom", hide: "*" },
+      onEnter: { flags: { done_sora1: true } },
+      text: [
+        "放課後の二年B組に、空くんはひとりで残っていた。",
+        say("sora", "お、来た来た。放課後の教室で二人きりとか、青春っぽくね？", { chara: "sora", expr: "smile" }),
+        "黒板には、あの交差点の地図が描かれていた。信号の時間、車の流れ、朝の人通りまで、色チョークで細かく。",
+        "隣の席の机の中に並んでいた、色分けされたノート。あれは、このためのものだったんだ。",
+        say("sora", "あの信号、歩行者用の青が短すぎんだよ。星見祭の日は町の人も来るだろ。そこで署名集めて、市に出そうと思ってさ", { expr: "normal" }),
+        "机の上には、手書きの署名用紙が束になっていた。まだ、空欄のほうがずっと多い。",
+        say("sora", "クラスのやつらには、真面目かよって笑われたけど。……笑われても、やるって決めたんだ"),
+        "――どう答えよう。"
+      ],
+      choices: [
+        { text: "「手伝わせて」と署名用紙を受け取る", next: "sora_1_mid", effects: eff("sora", 1, flag("sora1_help")) },
+        { text: "「空くんって、意外と真面目だね」とからかう", next: "sora_1_mid" }
+      ]
+    },
+    sora_1_mid: {
+      title: "署名用紙",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      stage: { bg: "corridor" },
+      text: function (s) {
+        var t;
+        if (s.flags.sora1_help) {
+          t = [
+            { text: "空くんは一瞬きょとんとして、それから照れたように頭をかいた。", chara: "sora", expr: "normal" },
+            say("sora", "……マジで？　言っとくけど、地味だぞ。一枚ずつ頭下げて回るんだからな", { expr: "smile" }),
+            "そう言いながら、彼は署名用紙の束をきっちり半分に分けて、私に渡してくれた。"
+          ];
+        } else {
+          t = [
+            say("sora", "うっせ。意外とは余計だろ", { chara: "sora", expr: "smile" }),
+            "空くんは笑って、署名用紙の束を小脇に抱えた。",
+            say("sora", "……ま、真面目にもなるって。あそこは。――今から部室回るけど、来る？", { expr: "normal" }),
+            "なんとなく、ついていくことになった。"
+          ];
+        }
+        t.push(
+          "運動部の部室が並ぶ廊下を、ひとつずつ回った。",
+          "空くんは、どの部屋でも同じように頭を下げた。軽い調子は崩さないのに、署名の説明だけは一言も省かなかった。",
+          "三つ目の部屋で、背の高い三年生が笑った。",
+          "「三島が署名ぉ？　どうしたんだよ、似合わねえ。信号なんて、走って渡りゃいいだろ」",
+          { text: "空くんは、笑い返した。でも、用紙を握る手に、力が入っているのが見えた。", chara: "sora", expr: "normal" },
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「私も、あの交差点で怖い思いをしたんです」と前に出る", next: "sora_1_after", effects: eff("sora", 1, flag("sora1_speak")) },
+        { text: "空くんに任せて、後ろで待つ", next: "sora_1_after" }
+      ]
+    },
+    sora_1_after: {
+      title: "黒板のバツ印",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.sora1_speak) {
+          t = [
+            "自分でも驚くくらい、声が出た。転校初日の朝のこと。ブレーキの音。肩をつかまれた感触。",
+            "三年生は、笑うのをやめた。しばらく黙って、それから用紙をひったくるようにして、名前を書いた。",
+            "「……悪かったよ。部員にも回しとく」",
+            { text: "部屋を出たとたん、空くんが大きく息を吐いた。", chara: "sora", expr: "normal" },
+            say("sora", "……お前さ。そういうの、ずるいわ", { expr: "smile" }),
+            say("sora", "助かった。マジで。――ありがとな")
+          ];
+        } else {
+          t = [
+            { text: "空くんは笑ったまま、もう一度だけ頭を下げた。", chara: "sora", expr: "normal" },
+            "三年生は肩をすくめて、面倒くさそうに名前を書いた。",
+            say("sora", "ま、こんなもんだって。慣れてる慣れてる", { expr: "smile" }),
+            "部屋を出たあと、空くんは何事もなかったみたいに次の扉をノックした。その背中に、何か言えばよかったのかもしれない。"
+          ];
+        }
+        t.push(
+          { text: "教室に戻るころには、窓の外が橙色になっていた。", bg: "classroom", hide: "*" },
+          s.flags.sora1_help ? "二人で数えた署名は、二十三人分。最後の一枚を数え終わると、空くんは小さく「よし」と言った。" : "集まった署名は、十一人分。空くんは束をそろえて、小さく「よし」と言った。",
+          "黒板の地図の、横断歩道の真ん中に、小さくバツ印が付いていた。どうしてそこまで、とは、まだ聞けなかった。"
+        );
+        return t;
+      },
+      next: afterEvent
+    },
+
+    // ---------- 空 ②：夜の帰り道（事故の朝の目撃者。恩人探しの最大の手がかり） ----------
+    sora_2: {
+      title: "夜の帰り道",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "night",
+      stage: { bg: "crossing_night", hide: "*" },
+      onEnter: { flags: { done_sora2: true } },
+      text: function (s) {
+        var t = ["署名を集めて回った帰り道は、もうすっかり夜になっていた。"];
+        if (s.flags.sora1_speak) t.push("「この前の三年、部員全員の分を持ってきたぞ」と、空くんは歩きながら何度も言った。うれしいときほど、同じことを繰り返す人らしい。");
+        t.push(
+          "空くんは遠回りをして、あの交差点の前で立ち止まった。",
+          { text: "歩行者用の信号が、青に変わる。彼は渡らない。初めて会った夕方と、同じだった。", chara: "sora", expr: "normal" },
+          say("sora", "……なあ。ちょっと、話していい？"),
+          "街灯の下で、空くんは手すりに手をかけた。軽い声なのに、指先が白かった。",
+          say("sora", "あの朝のこと。……ずっと、言うか迷ってた", { expr: "sad" }),
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「聞かせて。ちゃんと聞くから」とうなずく", next: "sora_2_mid", effects: eff("sora", 1, flag("sora2_listen")) },
+        { text: "「無理に話さなくていいよ」と首を振る", next: "sora_2_mid" }
+      ]
+    },
+    sora_2_mid: {
+      title: "向こうの歩道",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "night",
+      text: function (s) {
+        var t;
+        if (s.flags.sora2_listen) {
+          t = [{ text: "空くんは、ほっとしたように少しだけ笑って、それから笑うのをやめた。", chara: "sora", expr: "sad" }];
+        } else {
+          t = [
+            { text: "空くんは首を振り返した。", chara: "sora", expr: "sad" },
+            say("sora", "……いや、言わせて。今言わないと、たぶん一生言わない")
+          ];
+        }
+        t.push(
+          say("sora", "白状すると、俺さ。あの朝、ここにいたんだ"),
+          say("sora", "向こうの歩道で、信号待ってた。青に変わって、誰かが渡りはじめて……トラックが来た"),
+          say("sora", "誰かが走っていった。こっちの歩道から、横断歩道の真ん中に。俺は、見てただけ。足が、ぜんぜん動かなかった"),
+          say("sora", "走ってったやつ、星見の制服だった。たぶん二年か三年。……顔は、見えなかった"),
+          say("sora", "それと、変なこと覚えてんだけど。鈴の音が、二つ鳴ってた気がする。重なって、しゃらんって"),
+          "二つ。――私の鞄の鈴と、肩をつかんだ手のほうの鈴。",
+          say("sora", "だから、お前を助けたのは俺じゃない。……ごめんな。初日にサボったのも、ここ、通れなくてさ"),
+          "空くんは、手すりを強く握っていた。",
+          "――何と言おう。耳の奥の誰かが、私と一緒に立ちすくむ。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「話してくれてありがとう」と、手すりの手に触れる", next: "sora_2_after", effects: eff("sora", 1, flag("sora2_thanks")) },
+        { text: "黙って、信号が変わるのを待つ", next: "sora_2_after" }
+      ]
+    },
+    sora_2_after: {
+      title: "三回目の青",
+      chapter: "ch2",
+      icon: "♡",
+      theme: "night",
+      text: function (s) {
+        var t;
+        if (s.flags.sora2_thanks) {
+          t = [
+            { text: "空くんの手は、夜の手すりと同じくらい冷たかった。", chara: "sora", expr: "normal" },
+            say("sora", "……礼言われることじゃねえよ"),
+            "そう言いながら、彼はゆっくりと手すりから手を離した。",
+            say("sora", "でも、言えてよかった。ずっと、誰かに言いたかったんだと思う", { expr: "smile" })
+          ];
+        } else {
+          t = [
+            { text: "信号が青に変わった。赤になって、また青になった。", chara: "sora", expr: "sad" },
+            "三回目の青で、空くんが小さく息を吐いた。",
+            say("sora", "……サンキュ。黙っててくれて", { expr: "normal" })
+          ];
+        }
+        t.push(
+          say("sora", "そいつ、あのあと救急車に乗せられてた気がする。……それしか分かんなくて、ごめん", { expr: "normal" }),
+          // 一枚絵：夜の青信号の横断歩道を渡る空（場面の終わりまで）
+          { text: "署名の束を抱え直して、空くんは青信号の横断歩道を、私と並んで渡った。渡りきるまで、一度も信号から目を離さなかった。", cg: "cg_sora2", hide: "*" },
+          { text: "救急車。顔の見えない、星見の制服の男子。二つの鈴。――少しずつ、あの人の輪郭が浮かんでくる。", hide: "*" }
+        );
+        return t;
+      },
+      next: afterEvent
+    },
+    // ===================================================================
+    //  第3章　星見祭
+    // ===================================================================
+    c_festival: {
+      title: "星見祭の準備",
+      chapter: "ch3",
+      icon: "◇",
+      theme: "day",
+      stage: { bg: "festival", hide: "*" },
+      text: [
+        "五月。学園は、星見祭の準備一色になった。",
+        "校門には手作りのアーチ。廊下にはペンキのにおい。放課後になると、どこの教室からも金づちの音が聞こえてくる。",
+        "恩人探しは、少しだけお休み。生徒会も、図書委員も、一年生も、二年B組も、手が足りないから手伝ってほしいと言ってくれた。",
+        "――どこを手伝おう。"
+      ],
+      choices: [
+        { text: "生徒会の看板づくりを手伝う", next: "c_festival_after", effects: eff("ren", 1, flag("prep_ren")) },
+        { text: "図書委員の古本市を手伝う", next: "c_festival_after", effects: eff("tsukasa", 1, flag("prep_tsukasa")) },
+        { text: "一年生の屋台を手伝う", next: "c_festival_after", effects: eff("yota", 1, flag("prep_yota")) },
+        { text: "二年B組の展示を手伝う", next: "c_festival_after", effects: eff("sora", 1, flag("prep_sora")) }
+      ]
+    },
+    c_festival_after: {
+      title: "星見祭",
+      chapter: "ch3",
+      icon: "◇",
+      theme: "day",
+      text: function (s) {
+        var t;
+        if (s.flags.prep_ren) {
+          t = [
+            say("ren", "その角、もう少し右。……うん、完璧だ", { chara: "ren", expr: "smile" }),
+            "看板の文字を塗りながら、蓮先輩は何度も「完璧」と言った。けれど、その声は前よりずっとやわらかかった。",
+            say("ren", "君がいると、完璧じゃなくても平気な気がする。……変なことを言ったね。忘れて", { expr: "normal" })
+          ];
+        } else if (s.flags.prep_tsukasa) {
+          t = [
+            { text: "古本市の値札を、司先輩と二人で一冊ずつ付けていった。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "その本は百円だ。……いや、君が気に入ったなら、持っていけ"),
+            "先輩はそっぽを向いたまま、私の手に文庫本を一冊のせた。表紙には、星座の絵が描かれていた。"
+          ];
+        } else if (s.flags.prep_yota) {
+          t = [
+            say("yota", "先輩、焼きそば、味見してください！　僕が焼いたやつ！", { chara: "yota", expr: "smile" }),
+            "鉄板の前で汗だくになりながら、陽太くんはずっと笑っていた。",
+            say("yota", "先輩が来てくれたから、一年の屋台、いちばん繁盛しますよ。絶対")
+          ];
+        } else if (s.flags.prep_sora) {
+          t = [
+            say("sora", "そっち持って。せーの！", { chara: "sora", expr: "smile" }),
+            "展示用の大きなパネルを、空くんと二人で運んだ。重さで腕が震えるたびに、彼は「あと三歩」と言って笑った。",
+            say("sora", "クラス展示、町の地図にしたんだ。あの交差点の信号のことも、ちゃんと載せた", { expr: "normal" })
+          ];
+        } else {
+          t = ["準備の日々は、あっという間に過ぎた。"];
+        }
+        t.push(
+          { text: "そして、星見祭の当日。", hide: "*" },
+          "校庭には屋台が並び、渡り廊下には人があふれた。どこへ行っても、誰かが笑っていた。",
+          "鞄に鈴を付けた人とも、何人かすれ違った。そのたびに振り向いて、そのたびに、違う、と思った。",
+          "日が傾いて、校庭の真ん中に、キャンプファイヤーの薪が組まれはじめた。"
+        );
+        return t;
+      },
+      next: "c_branch"
+    },
+    c_branch: {
+      title: "キャンプファイヤー",
+      chapter: "ch3",
+      icon: "◇",
+      theme: "night",
+      fx: "embers",
+      stage: { bg: "campfire", hide: "*" },
+      text: function (s) {
+        var t = [
+          "日が落ちて、校庭の真ん中で炎が上がった。",
+          "フォークダンスの曲が流れはじめる。火の粉が、星の出はじめた空へ昇っていく。"
+        ];
+        var any = false;
+        if (s.vars.aff.ren >= LINE) {
+          any = true;
+          t.push("スマートフォンが震えた。『屋上にいる。少し話せる？』――蓮先輩から。");
+        }
+        if (s.vars.aff.tsukasa >= LINE) {
+          any = true;
+          t.push("『図書室の鍵を開けてある』――司先輩からの、短いメッセージ。");
+        }
+        if (s.vars.aff.yota >= LINE) {
+          any = true;
+          t.push("『先輩！　中庭で待ってます！』――陽太くんから、りんご飴の絵文字つきで。");
+        }
+        if (s.vars.aff.sora >= LINE) {
+          any = true;
+          t.push("『薪運び終わった。ちょっと休憩つきあって』――空くんから。");
+        }
+        if (any) t.push("――誰のところへ行こう。");
+        else t.push("スマートフォンは、静かなままだった。輪の外で炎を見ていよう、と思った。");
+        return t;
+      },
+      choices: [
+        {
+          text: "屋上の蓮先輩のところへ",
+          next: "ren_3",
+          effects: eff("ren", 1, flag("fest_ren")),
+          requires: function (s) {
+            return s.vars.aff.ren >= LINE;
+          }
+        },
+        {
+          text: "図書室の司先輩のところへ",
+          next: "tsukasa_3",
+          effects: eff("tsukasa", 1, flag("fest_tsukasa")),
+          requires: function (s) {
+            return s.vars.aff.tsukasa >= LINE;
+          }
+        },
+        {
+          text: "中庭の陽太くんのところへ",
+          next: "yota_3",
+          effects: eff("yota", 1, flag("fest_yota")),
+          requires: function (s) {
+            return s.vars.aff.yota >= LINE;
+          }
+        },
+        {
+          text: "炎のそばの空くんのところへ",
+          next: "sora_3",
+          effects: eff("sora", 1, flag("fest_sora")),
+          requires: function (s) {
+            return s.vars.aff.sora >= LINE;
+          }
+        },
+        { text: "ひとりで炎を見ている", next: "h_2" }
       ]
     },
 
-    // ===================================================================
-    //  ハーレム
-    // ===================================================================
-    h_1: {
-      title: "キャンプファイヤー",
-      chapter: "harem",
+    // ---------- 祭りの親密エピソード ③（c_branch の時点で aff ≧ LINE の人物だけ） ----------
+    // ---- 蓮 ③：キャンプファイヤーの進行を二人で見る裏側 ----
+    ren_3: {
+      title: "屋上の火の粉",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      fx: "embers",
+      stage: { bg: "rooftop_night", hide: "*" },
+      text: function (s) {
+        var t = [
+          "屋上からは、校庭の炎がよく見えた。",
+          { text: "蓮先輩は手すりのそばで、無線機と進行表を手にしていた。祭りの進行は、ここから全部見渡せるらしい。", chara: "ren", expr: "normal" },
+          say("ren", "来てくれてありがとう。……ここが、生徒会長の特等席なんだ。誰にも知られていないけどね", { expr: "smile" })
+        ];
+        if (s.flags.ren2_listen) {
+          t.push(
+            say("ren", "開会の挨拶、聞いてくれた？　最後まで、一度もつまずかなかった"),
+            say("ren", "マイクの前で手が震えたとき、屋上で君が拍手してくれた音を思い出したんだ。……あれがなかったら、たぶん無理だった")
+          );
+        } else {
+          t.push(
+            say("ren", "開会の挨拶は、結局、副会長に代わってもらった。マイクの前に立ったら、手が震えて", { expr: "sad" }),
+            say("ren", "情けないだろう？　……誰にも言っていないんだ。君以外には")
+          );
+        }
+        t.push(
+          "無線機が、ざらついた声で鳴った。『会長、次のフォークダンス、曲出しお願いします』",
+          "先輩は進行表に目を落として、それから、私のほうへ無線機を差し出した。",
+          say("ren", "次の合図、君が出してみる？", { expr: "normal" }),
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "無線機を受け取って、合図を出す", next: "ren_3_mid", effects: { flags: { ren3_radio: true } } },
+        { text: "「先輩の声で聞きたいです」と首を振る", next: "ren_3_mid" }
+      ]
+    },
+    ren_3_mid: {
+      title: "曲出し",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      text: function (s) {
+        var t;
+        if (s.flags.ren3_radio) {
+          t = [
+            "無線機のボタンを押す。指が、少し震えた。",
+            "「……きょ、曲出し、お願いします」",
+            "一拍おいて、校庭のスピーカーから、フォークダンスの曲が流れはじめた。炎のまわりで、人の輪がゆっくり回りだす。",
+            { text: "先輩が、肩を震わせて笑っていた。", chara: "ren", expr: "smile" },
+            say("ren", "噛んだね。……でも、ちゃんと届いた。ほら、みんな踊ってる"),
+            say("ren", "人前で声を出すのって、怖いだろう？　――僕は、毎回これなんだ")
+          ];
+        } else {
+          t = [
+            { text: "先輩は、一瞬だけ驚いた顔をした。", chara: "ren", expr: "normal" },
+            say("ren", "……僕の声で、か"),
+            "先輩は無線機を口元に当てた。「曲出し、お願いします」。いつもの、澄んだ、隙のない声。",
+            "校庭のスピーカーから曲が流れはじめる。無線機を下ろした先輩の手は、少しだけ震えていた。",
+            say("ren", "君に聞かれていると思ったら、いつもより緊張した", { expr: "smile" })
+          ];
+        }
+        t.push(
+          "炎の輪の中で、誰かと誰かが手を取り合っている。笑い声が、屋上まで届いた。",
+          say("ren", "……下の輪に、入らなくてよかったの？　今からでも、間に合うよ", { expr: "normal" }),
+          "――何と答えよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「ここがいいです。先輩の隣が」と答える", next: "ren_3_after", effects: eff("ren", 1, flag("ren3_stay")) },
+        { text: "「先輩こそ、輪に入らないんですか」と聞き返す", next: "ren_3_after" }
+      ]
+    },
+    ren_3_after: {
+      title: "特等席",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      fx: "embers",
+      text: function (s) {
+        var t;
+        if (s.flags.ren3_stay) {
+          t = [
+            { text: "先輩は、何か言いかけて、やめた。", chara: "ren", expr: "normal" },
+            "それから進行表を手すりに置いて、私の隣に並んだ。肩と肩のあいだに、指一本ぶんの隙間。",
+            say("ren", "……君にだけは、見られてもいいと思った。完璧じゃないところも、全部", { expr: "smile" }),
+            "火の粉が、星の出た空へ昇っていく。進行表は、風に一度めくれたきり、誰にも見られなかった。"
+          ];
+        } else {
+          t = [
+            say("ren", "僕は、ここで見ているのが仕事だからね", { chara: "ren", expr: "smile" }),
+            "先輩は笑って、進行表に次の時刻を書きこんだ。",
+            "隣に並んでいるのに、先輩はずっと、校庭の輪を見ていた。輪の中の誰かが転ばないか、曲が途切れないか。",
+            "――この人は、いつ自分のために笑うんだろう。"
+          ];
+        }
+        t.push({ text: "火の粉が消えるまで、私たちは屋上から校庭を見下ろしていた。", hide: "*" });
+        return t;
+      },
+      next: "h_2"
+    },
+
+    // ---- 司 ③：閉館後の図書室で星の本 ----
+    tsukasa_3: {
+      title: "星の図鑑",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      stage: { bg: "archive_night", hide: "*" },
+      text: function (s) {
+        var t = [
+          "旧校舎は、祭りの喧騒が嘘みたいに静かだった。",
+          { text: "閉館後の書庫に、明かりがひとつだけ灯っていた。司先輩が、机に古い星の図鑑を広げていた。", chara: "tsukasa", expr: "normal" },
+          say("tsukasa", "……来たのか。祭りはいいのか")
+        ];
+        if (s.flags.tsukasa1_card) t.push("あの日、棚卸しで見つけた図鑑だった。裏表紙のポケットには、『久遠司　一年』のカードが、まだ入っている。");
+        else t.push("棚卸しのときに見た、古い星の図鑑だった。表紙の角が、何度も開かれたように丸くなっている。");
+        t.push(
+          say("tsukasa", "今夜は、こと座が見える。この本の、このページだ"),
+          "先輩の指が、図鑑の星座をなぞる。書庫の小さな窓の向こうには、本物の星が出ていた。",
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "窓を開けて、本物の星を探す", next: "tsukasa_3_mid", effects: { flags: { tsukasa3_window: true } } },
+        { text: "図鑑のページを、一緒にめくる", next: "tsukasa_3_mid" }
+      ]
+    },
+    tsukasa_3_mid: {
+      title: "届く光",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      text: function (s) {
+        var t;
+        if (s.flags.tsukasa3_window) {
+          t = [
+            "古い窓は、少し力を入れるとがたりと開いた。夜風と一緒に、遠くのフォークダンスの曲が流れこんでくる。",
+            { text: "先輩は図鑑を片手に、私の隣から空を見上げた。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "あれだ。いちばん明るい白い星。ベガ"),
+            "指さされた先に、ひときわ明るい星があった。図鑑の中の点と、窓の外の光が、ひとつにつながった。"
+          ];
+        } else {
+          t = [
+            { text: "先輩の隣に座って、図鑑をのぞきこむ。", chara: "tsukasa", expr: "normal" },
+            "先輩がページをめくり、私が次のページの端を押さえる。閉架の棚卸しのときと同じ、言葉のいらない間合いだった。",
+            say("tsukasa", "……ここだ。ベガ。こと座でいちばん明るい")
+          ];
+        }
+        t.push(
+          say("tsukasa", "星の光は、何年も、何百年もかけて届く。今見えている光は、ずっと昔にあの星を出た光だ"),
+          say("tsukasa", "だから、もう無くなった星の光が、今ここに届いていることもある。……そういうところが、昔から好きだった"),
+          "先輩の声は、図書室で本の場所を教えてくれるときと同じ、平らな声だった。なのに、胸の奥が少しだけ痛んだ。",
+          "――何と言おう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「それでも、届いたなら、うれしいです」と言う", next: "tsukasa_3_after", effects: eff("tsukasa", 1, flag("tsukasa3_light")) },
+        { text: "「なんだか、さみしい話ですね」と言う", next: "tsukasa_3_after" }
+      ]
+    },
+    tsukasa_3_after: {
+      title: "閉館時間",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      text: function (s) {
+        var t;
+        if (s.flags.tsukasa3_light) {
+          t = [
+            { text: "先輩は、ゆっくりと私のほうを見た。", chara: "tsukasa", expr: "normal" },
+            say("tsukasa", "……そうだな。届いたなら、それでいい"),
+            say("tsukasa", "君は、ときどき、俺が言葉にできないことを先に言う", { expr: "smile" }),
+            "先輩は図鑑を閉じずに、開いたまま私のほうへ滑らせた。"
+          ];
+        } else {
+          t = [
+            say("tsukasa", "さみしいか。……そうかもしれない", { chara: "tsukasa", expr: "normal" }),
+            "先輩は図鑑を静かに閉じて、表紙をひと撫でした。",
+            say("tsukasa", "だが、さみしい話も、誰かと読めば少しはましだ")
+          ];
+        }
+        t.push(
+          say("tsukasa", "外は騒がしい。……ここにいろ。閉館時間は、今夜だけ忘れてやる", { expr: "smile" }),
+          { text: "書庫の窓の外で、星が少しずつ増えていった。", hide: "*" }
+        );
+        return t;
+      },
+      next: "h_2"
+    },
+
+    // ---- 陽太 ③：りんご飴と指切り ----
+    yota_3: {
+      title: "りんご飴の棒",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      stage: { bg: "courtyard_night", hide: "*" },
+      text: function (s) {
+        var t = [
+          "中庭のベンチで、陽太くんは屋台の残りのりんご飴を二本持って待っていた。",
+          say("yota", "先輩！　来てくれた！　はい、これ。一本は先輩の", { chara: "yota", expr: "smile" })
+        ];
+        if (s.flags.prep_yota) t.push(say("yota", "屋台、最後まで売り切れなかったやつです。……うそです。先輩のぶん、最初から取っといたんです"));
+        else t.push(say("yota", "一年の屋台の、最後の二本です。売り切れる前に、こっそり取っといたんです"));
+        t.push(
+          "噴水の水面に、遠くの炎が揺れている。赤いりんご飴が、街灯の光をつやつやと跳ね返した。",
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "いっしょに、りんご飴をかじる", next: "yota_3_mid", effects: { flags: { yota3_bite: true } } },
+        { text: "「食べるの、もったいないね」と眺める", next: "yota_3_mid" }
+      ]
+    },
+    yota_3_mid: {
+      title: "小指",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      text: function (s) {
+        var t;
+        if (s.flags.yota3_bite) {
+          t = [
+            "かじると、飴がぱりんと割れて、中から甘酸っぱいりんごが出てきた。",
+            { text: "陽太くんも、大きな口でかじりついた。", chara: "yota", expr: "smile" },
+            say("yota", "んっ、かた！　……先輩、口のまわり赤いですよ。僕もですか？　あはは、おそろいだ")
+          ];
+        } else {
+          t = [
+            { text: "陽太くんは、きょとんとして、それから笑った。", chara: "yota", expr: "smile" },
+            say("yota", "もったいないって、りんご飴ですよ？　……でも、ちょっと分かります"),
+            say("yota", "今日が終わっちゃうのが、もったいない感じ。食べたら、終わっちゃうみたいで", { expr: "normal" })
+          ];
+        }
+        t.push(
+          "りんご飴が半分になったころ、陽太くんの声が、少しだけ小さくなった。",
+          say("yota", "……先輩。指切り、してもいいですか", { expr: "normal" })
+        );
+        if (s.flags.yota1_promise) t.push(say("yota", "前に、途中でやめちゃったやつ。明日も、ここで会うって"));
+        else t.push(say("yota", "明日も、ここで会うって。それだけでいいんで"));
+        t.push(
+          "差し出された小指は、少しだけ震えていた。",
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "小指をからめる", next: "yota_3_after", effects: eff("yota", 1, flag("yota3_pinky")) },
+        { text: "「指切りしなくても、来るよ」と笑う", next: "yota_3_after" }
+      ]
+    },
+    yota_3_after: {
+      title: "明日も、ここで",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      text: function (s) {
+        var t;
+        if (s.flags.yota3_pinky) {
+          t = [
+            "私が小指をからめると、陽太くんの指が、ぎゅっと力をこめた。",
+            { text: "「ゆーびきーりげーんまん……」", speaker: "yota", chara: "yota", expr: "smile" },
+            "途中で、彼の声がふるえた。最後まで歌い終えたとき、陽太くんは、泣きそうな顔で笑っていた。",
+            say("yota", "……約束、しちゃいました。もう、取り消せませんよ")
+          ];
+        } else {
+          t = [
+            { text: "陽太くんは、差し出した小指を見て、それから引っこめた。", chara: "yota", expr: "normal" },
+            say("yota", "……ですよね。指切りなんて、子どもっぽいか", { expr: "smile" }),
+            "笑っていた。でも、引っこめた手を、彼はしばらくポケットから出さなかった。"
+          ];
+        }
+        t.push({ text: "噴水の音と、遠くのフォークダンスの曲が、夜の中庭で混ざり合っていた。", hide: "*" });
+        return t;
+      },
+      next: "h_2"
+    },
+
+    // ---- 空 ③：準備の力仕事と青信号の約束 ----
+    sora_3: {
+      title: "青信号の約束",
+      chapter: "ch3",
       icon: "♡",
       theme: "night",
       fx: "embers",
       stage: { bg: "campfire", hide: "*" },
-      text: [
-        "校庭の真ん中で、炎が高く上がっていた。",
-        "私が四人に送った返事は、同じ一言だった。『みんなで話そう』。",
-        { text: "「……君らしいね」", speaker: "ren", show: [{ chara: "ren", pos: "left", expr: "smile" }, { chara: "sora", pos: "right", expr: "smile" }] },
-        say("sora", "だよな。抜け駆けしようとしたの、全員バレバレ"),
-        { text: "「先輩、ずるいです。僕だって二人で話したかったのに」", speaker: "yota", hide: ["ren"], chara: "yota", pos: "left", expr: "sad" },
-        { text: "「……静かにしろ。話が始まらない」", speaker: "tsukasa", hide: ["sora"], chara: "tsukasa", pos: "right", expr: "normal" },
-        "炎の明かりの中で、四人が笑っていた。忙しすぎて、窓ガラスに映る自分の髪を気にする暇もなかった。"
-      ],
-      next: "h_2"
+      text: function (s) {
+        var t = ["薪を運び終えた空くんは、炎から少し離れた芝生に座りこんでいた。"];
+        if (s.flags.prep_sora) t.push(say("sora", "あー、腕が上がんねえ。パネル運びの次は薪運びとか、聞いてねえって。……お前も、腕パンパンだろ", { chara: "sora", expr: "smile" }));
+        else t.push(say("sora", "あー、腕が上がんねえ。あの薪、ほぼ俺らで組んだんだぜ", { chara: "sora", expr: "smile" }));
+        t.push(
+          "首にかけたタオルで顔をぬぐって、空くんは芝生に寝転がりかけた。",
+          "――どうしよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "隣の芝生に、並んで座る", next: "sora_3_mid", effects: { flags: { sora3_sit: true } } },
+        { text: "屋台の冷たいお茶を差し出す", next: "sora_3_mid" }
+      ]
     },
-    h_2: {
-      title: "四つの手",
-      chapter: "harem",
+    sora_3_mid: {
+      title: "長い青",
+      chapter: "ch3",
+      icon: "♡",
+      theme: "night",
+      text: function (s) {
+        var t;
+        if (s.flags.sora3_sit) {
+          t = [
+            "スカートを押さえて、隣に腰を下ろす。芝生は夜露で、少しひんやりしていた。",
+            { text: "空くんは寝転がるのをやめて、なぜか背筋を伸ばした。", chara: "sora", expr: "normal" },
+            say("sora", "……近くね？　いや、いいけど。いいんだけど")
+          ];
+        } else {
+          t = [
+            "屋台で買ってきたお茶の缶を、空くんの頬にそっと当てる。",
+            { text: "「つめてっ！」と跳ね起きて、空くんは缶を受け取った。", chara: "sora", expr: "smile" },
+            say("sora", "……サンキュ。生き返った。お前、こういうとこ気がきくよな")
+          ];
+        }
+        t.push(
+          "炎がはぜる音が、少し遠くに聞こえる。空くんは、しばらく黙って火の粉を目で追っていた。",
+          say("sora", "なあ。署名、今日の分で四百人超えた。来週、市に出す", { expr: "normal" }),
+          say("sora", "通ったら、あの交差点の青、長くなるかもしれないんだって"),
+          say("sora", "……そしたらさ。いちばん最初の長い青、一緒に渡ってくんない？"),
+          "冗談みたいな口調なのに、彼は炎じゃなく、私のほうをまっすぐ見ていた。",
+          "――何と答えよう。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "「約束する」とうなずく", next: "sora_3_after", effects: eff("sora", 1, flag("sora3_promise")) },
+        { text: "「そのときになったら考える」とはぐらかす", next: "sora_3_after" }
+      ]
+    },
+    sora_3_after: {
+      title: "約束な",
+      chapter: "ch3",
       icon: "♡",
       theme: "night",
       fx: "embers",
-      text: [
-        { text: "フォークダンスの曲が流れ出す。最初に手を差し出したのは、蓮先輩だった。", hide: "*", chara: "ren", pos: "center", expr: "smile" },
-        say("ren", "一曲目は僕でいいかな。――二曲目からは、順番に譲るよ"),
-        { text: "「二曲目は僕です！」", speaker: "yota", chara: "yota", pos: "left", expr: "smile" },
-        { text: "「じゃ、三曲目」", speaker: "sora", chara: "sora", pos: "right", expr: "smile" },
-        "司先輩は少し離れたところで腕を組んでいた。",
-        { text: "「……最後の曲が、いちばん長い」", speaker: "tsukasa", hide: ["ren"], chara: "tsukasa", pos: "center", expr: "smile" },
-        "四人の手は、それぞれ違う温かさだった。"
-      ],
-      next: "end_harem"
+      text: function (s) {
+        var t;
+        if (s.flags.sora3_promise) {
+          t = [
+            { text: "空くんは、一瞬ぽかんとして、それから芝生に大の字に寝転がった。", chara: "sora", expr: "smile" },
+            say("sora", "……っしゃ。約束な。破ったら、署名用紙百枚書かせるからな"),
+            "顔を腕で隠していたけれど、耳まで赤いのは、炎のせいだけじゃなさそうだった。"
+          ];
+        } else {
+          t = [
+            say("sora", "……だよな。気が早えよな、俺", { chara: "sora", expr: "smile" }),
+            "空くんは笑って、芝生に寝転がった。",
+            say("sora", "ま、考えといて。青が長くなるまで、まだ時間あるし", { expr: "normal" })
+          ];
+        }
+        t.push({ text: "火の粉が、星の出た空へ昇っていった。", hide: "*" });
+        return t;
+      },
+      next: "h_2"
     },
-    end_harem: {
-      title: "星見祭の夜",
-      chapter: "harem",
-      icon: "♡",
+    // 旧版のハーレムの場面（四つの手）を、祭りの夜に全員を思う共通の場面に転用（ID は維持）
+    h_2: {
+      title: "祭りの夜",
+      chapter: "ch3",
+      icon: "◇",
       theme: "night",
-      fx: "petals",
-      ending: { id: "harem", name: "HAREM END「四つの星」", kind: "another" },
+      fx: "embers",
+      stage: { bg: "campfire", hide: "*" },
+      text: function (s) {
+        var t = ["曲が変わる。炎の輪のまわりで、誰かと誰かが手を取り合っている。"];
+        if (s.flags.fest_ren) t.push("屋上の特等席で見た、蓮先輩の横顔を思い出す。誰にも見せない顔を、私にだけ見せてくれた。");
+        else if (s.flags.fest_tsukasa) t.push("書庫の窓から見た星を思い出す。図鑑をなぞる、司先輩の指先も。");
+        else if (s.flags.fest_yota && s.flags.yota3_pinky) t.push("小指に、まだ陽太くんの体温が残っている。明日も、ここで。");
+        else if (s.flags.fest_yota) t.push("口の中に、まだりんご飴の甘さが残っている。引っこめられた小指のことを、思い出す。");
+        else if (s.flags.fest_sora) t.push("いちばん最初の長い青。空くんの声が、まだ耳に残っている。");
+        else t.push("私は輪の外で、ひとりで炎を見ていた。");
+        t.push(
+          "四人の顔が、順番に浮かんだ。生徒会室の窓。図書室の静けさ。中庭の噴水。夕焼けの交差点。",
+          "この学校に来てから、私はずっと、あの人を探していたはずだった。",
+          "なのに今、胸の中にあるのは、顔も知らないあの人じゃない。",
+          "鞄の鈴を、ぎゅっと握った。――本当に好きなのは、誰なんだろう。"
+        );
+        return t;
+      },
+      next: "c_afterfest"
+    },
+
+    // ===================================================================
+    //  第4章　葛藤
+    // ===================================================================
+    c_afterfest: {
+      title: "祭りのあと",
+      chapter: "ch4",
+      icon: "◇",
+      theme: "day",
+      stage: { bg: "classroom", hide: "*" },
+      text: function (s) {
+        var t = [
+          "星見祭が終わって、学校はいつもの顔に戻った。",
+          "片付けの終わった教室。ポスターをはがしたあとの、壁のテープの跡。窓の外は、もう葉桜だった。",
+          "恩人探しのノートを開く。書いてあるのは、手がかりと呼ぶには頼りない言葉ばかりだった。"
+        ];
+        var n = 0;
+        if (s.flags.done_ren2) {
+          n += 1;
+          t.push("――あの朝、交差点に救急車が来ていた。（蓮先輩）");
+        }
+        if (s.flags.done_tsukasa2) {
+          n += 1;
+          t.push("――四月の地方版。『けが人あり』。名前はない。（司先輩と、図書室で）");
+        }
+        if (s.flags.done_sora2) {
+          n += 1;
+          t.push("――走っていったのは、星見の制服の男子。鈴の音が二つ。救急車に乗せられていた。（空くん）");
+        }
+        if (s.flags.done_yota1) {
+          n += 1;
+          t.push("――同じ鈴の音を、前にも聞いた気がする。（陽太くん）");
+        }
+        if (!n) t.push("――鈴の音。それだけ。");
+        t.push(
+          "ページの余白に、気づけば、別の名前を書きかけていた。",
+          "慌てて消しゴムをかける。紙からは消えても、胸の中からは消えなかった。",
+          "――私は、何を探しているんだろう。"
+        );
+        return t;
+      },
+      next: "c_clue"
+    },
+    c_clue: {
+      title: "鈴の持ち主",
+      chapter: "ch4",
+      icon: "◇",
+      theme: "day",
+      stage: { bg: "infirmary", hide: "*" },
       text: [
-        { text: "曲が終わるたび、私は誰かの手を取った。", show: [{ chara: "ren", pos: "left", expr: "smile" }, { chara: "tsukasa", pos: "center", expr: "smile" }, { chara: "yota", pos: "right", expr: "smile" }] },
-        "空くんは「俺は三曲目で満足」と言って、少し離れた所で手を振っていた。",
-        "誰かひとりを選ぶ日が、いつか来るのかもしれない。でも、今夜だけは。",
-        "炎が星空へ昇っていく。私は、四つの名前を胸の中で順番に呼んだ。",
-        "――ねえ。あの日私を助けてくれた人も、この中にいるのかな。",
-        "その答えだけは、最後まで分からなかった。"
+        "その日の昼休み、廊下で保健室の先生に呼び止められた。",
+        "「転校初日の朝のこと、まだ気にしてるでしょう」",
+        "保健室の椅子に私を座らせて、先生は少し迷うように、窓のほうへ目をそらした。",
+        "「あの朝、同じ交差点から救急車で運ばれた生徒がいたの。うちの二年生。……あなたが見つかる、少し前に」",
+        "「救急隊の人が言っていたそうよ。その子の鞄で、鈴のキーホルダーがずっと鳴っていたって」",
+        "息が、止まりそうになった。",
+        "「今も、市立病院に入院してる。名前は……ごめんなさい、私からは言えないの」",
+        "鈴の音。紺の袖。救急車。――ばらばらだった手がかりが、ひとつにつながった。",
+        "あの人は、私を助けて、怪我をしたんだ。そして今も、病院のベッドにいる。",
+        "なのに私は、お礼も言えないまま、誰かに恋をしていた。"
+      ],
+      next: "c_final"
+    },
+    c_final: {
+      title: "あなたか、あの人か",
+      chapter: "ch4",
+      icon: "◇",
+      theme: "evening",
+      stage: { bg: "rooftop_evening", hide: "*" },
+      text: function (s) {
+        var t = [
+          "放課後、私は屋上に上がった。",
+          "日が傾いて、町が橙色に染まっていく。ずっと向こうに、市立病院の白い建物が見えた。",
+          "会いに行かなきゃ、と思う。あの人にありがとうを言うために、私はこの学校で探しつづけてきたんだから。"
+        ];
+        var any = false;
+        if (s.vars.aff.ren >= LINE) {
+          any = true;
+          t.push("生徒会室の窓。今日も蓮先輩は、ひとりで書類を直しているだろうか。");
+        }
+        if (s.vars.aff.tsukasa >= LINE) {
+          any = true;
+          t.push("閉館前の図書室。司先輩の、丸い字の貸出カード。");
+        }
+        if (s.vars.aff.yota >= LINE) {
+          any = true;
+          t.push("中庭のベンチ。明日もここで、と言った陽太くんの小指。");
+        }
+        if (s.vars.aff.sora >= LINE) {
+          any = true;
+          t.push("夕焼けの交差点。青が短い、と言った空くんの横顔。");
+        }
+        if (any) t.push("でも、会いたい人は、ほかにもいた。どちらかを選べば、どちらかには、もう戻れない気がした。");
+        else t.push("ほかにも、会いたい人がいた――はずだった。名前を思い浮かべようとして、どの顔も、少しだけ遠かった。");
+        t.push(
+          "――耳の奥で、誰かが息をひそめている。ずっと、私と一緒に迷ってきた誰かが。",
+          "夕焼けが、いちばん赤くなった。"
+        );
+        return t;
+      },
+      choices: [
+        { text: "蓮先輩に会いに行く", next: "fin_ren" },
+        { text: "司先輩に会いに行く", next: "fin_tsukasa" },
+        { text: "陽太くんに会いに行く", next: "fin_yota" },
+        { text: "空くんに会いに行く", next: "fin_sora" },
+        { text: "恩人を探し続ける（病院へ向かう）", next: "fin_onjin" }
+      ]
+    },
+
+    // ---------- 最終選択の直後（反応と、結末への振り分け） ----------
+    // 選んだ彼の aff < LINE なら、ほかの誰かが高くても一人エンド（2026-11-25 決定）。
+    // グッドは aff ≧ GOOD_MIN かつ、その人のイベントを両方（②まで）見ていること
+    fin_ren: {
+      title: "生徒会室の明かり",
+      chapter: "ch4",
+      icon: "♡",
+      theme: "evening",
+      stage: { bg: "council_evening", hide: "*" },
+      text: function (s) {
+        var t = ["生徒会室の明かりは、まだついていた。"];
+        if (s.vars.aff.ren < LINE) {
+          t.push(
+            say("ren", "やあ。どうしたの？　何か用だった？", { chara: "ren", expr: "smile" }),
+            "いつもの、完璧な笑顔だった。私が言葉を探しているあいだに、先輩の目は机の書類へ戻っていく。",
+            say("ren", "急ぎじゃないなら、また今度でいいかな。今日中に片付けないといけなくて", { expr: "normal" }),
+            "はい、と言うしかなかった。扉は、やさしく閉まった。"
+          );
+        } else if (s.vars.aff.ren >= GOOD_MIN && s.flags.done_ren2) {
+          t.push(
+            say("ren", "……来てくれたんだ。君が来なかったら、屋上まで探しに行くつもりだった", { chara: "ren", expr: "smile" }),
+            "先輩は書類を伏せて、立ち上がった。夕焼けの窓を背にして、少しだけ、指先が震えていた。"
+          );
+        } else {
+          t.push(
+            say("ren", "ああ、ちょうどよかった。少し手伝ってもらえるかな", { chara: "ren", expr: "normal" }),
+            "差し出された書類を受け取る。先輩の隣は、相変わらず居心地がよかった。"
+          );
+        }
+        return t;
+      },
+      next: function (s) {
+        if (s.vars.aff.ren < LINE) return "end_alone";
+        return s.vars.aff.ren >= GOOD_MIN && s.flags.done_ren2 ? "end_good_ren" : "end_normal_ren";
+      }
+    },
+    fin_tsukasa: {
+      title: "閉館前",
+      chapter: "ch4",
+      icon: "♡",
+      theme: "evening",
+      stage: { bg: "library_evening", hide: "*" },
+      text: function (s) {
+        var t = ["西日の差す図書室で、司先輩は返却された本を棚に戻していた。"];
+        if (s.vars.aff.tsukasa < LINE) {
+          t.push(
+            say("tsukasa", "……閉館は五時だ。用がないなら", { chara: "tsukasa", expr: "normal" }),
+            "用は、あった。なのに、何も言えなかった。先輩はそれ以上、何も聞かなかった。"
+          );
+        } else if (s.vars.aff.tsukasa >= GOOD_MIN && s.flags.done_tsukasa2) {
+          t.push(
+            say("tsukasa", "遅い。……閉館時間は、とっくに過ぎてる", { chara: "tsukasa", expr: "smile" }),
+            "そう言いながら、先輩はカウンターの鍵を、まだ閉めていなかった。"
+          );
+        } else {
+          t.push(
+            say("tsukasa", "……来たのか。座れ。今日の分の本がある", { chara: "tsukasa", expr: "normal" }),
+            "差し出された本を受け取って、私はいつもの閲覧席に座った。"
+          );
+        }
+        return t;
+      },
+      next: function (s) {
+        if (s.vars.aff.tsukasa < LINE) return "end_alone";
+        return s.vars.aff.tsukasa >= GOOD_MIN && s.flags.done_tsukasa2 ? "end_good_tsukasa" : "end_normal_tsukasa";
+      }
+    },
+    fin_yota: {
+      title: "夕方の中庭",
+      chapter: "ch4",
+      icon: "♡",
+      theme: "evening",
+      stage: { bg: "courtyard_evening", hide: "*" },
+      text: function (s) {
+        var t = ["夕方の中庭に、噴水の音だけが響いていた。"];
+        if (s.vars.aff.yota < LINE) {
+          t.push(
+            "陽太くんは、ベンチの向こうで友だちとふざけ合っていた。",
+            say("yota", "あ、先輩！　お疲れさまでーす！", { chara: "yota", expr: "smile" }),
+            "手を振って、彼はすぐに友だちの輪へ戻っていった。その輪の中に、私の入る隙間はなかった。"
+          );
+        } else if (s.vars.aff.yota >= GOOD_MIN && s.flags.done_yota2) {
+          t.push(
+            say("yota", "先輩！　……来てくれた。来てくれないかと思って、ずっとここにいました", { chara: "yota", expr: "smile" }),
+            "ベンチから立ち上がった陽太くんの目は、少しだけ赤かった。"
+          );
+        } else {
+          t.push(
+            say("yota", "先輩、今日のおやつ、半分こしましょう！", { chara: "yota", expr: "smile" }),
+            "陽太くんは、いつもの調子で笑った。"
+          );
+        }
+        return t;
+      },
+      next: function (s) {
+        if (s.vars.aff.yota < LINE) return "end_alone";
+        return s.vars.aff.yota >= GOOD_MIN && s.flags.done_yota2 ? "end_good_yota" : "end_normal_yota";
+      }
+    },
+    fin_sora: {
+      title: "夕焼けの交差点",
+      chapter: "ch4",
+      icon: "♡",
+      theme: "evening",
+      stage: { bg: "crossing_evening", hide: "*" },
+      text: function (s) {
+        var t = ["夕焼けの交差点に、空くんがいた。"];
+        if (s.vars.aff.sora < LINE) {
+          t.push(
+            "友だちと笑いながら、信号を待っている。",
+            say("sora", "おー、転校生。また明日なー", { chara: "sora", expr: "smile" }),
+            "青に変わる。空くんは、振り返らずに渡っていった。"
+          );
+        } else if (s.vars.aff.sora >= GOOD_MIN && s.flags.done_sora2) {
+          t.push(
+            say("sora", "……来ると思った", { chara: "sora", expr: "smile" }),
+            "空くんは手すりから背中を離して、まっすぐこっちを見た。"
+          );
+        } else {
+          t.push(
+            say("sora", "お、奇遇。一緒に帰る？", { chara: "sora", expr: "normal" }),
+            "いつもの軽い調子に、私は少しだけほっとした。"
+          );
+        }
+        return t;
+      },
+      next: function (s) {
+        if (s.vars.aff.sora < LINE) return "end_alone";
+        return s.vars.aff.sora >= GOOD_MIN && s.flags.done_sora2 ? "end_good_sora" : "end_normal_sora";
+      }
+    },
+    fin_onjin: {
+      title: "別れ",
+      chapter: "ch4",
+      icon: "◇",
+      theme: "evening",
+      stage: { bg: "corridor_evening", hide: "*" },
+      text: function (s) {
+        var a = s.vars.aff;
+        if (a.ren < LINE && a.tsukasa < LINE && a.yota < LINE && a.sora < LINE) {
+          return [
+            "誰にも何も言わずに、私は学校を出た。",
+            { text: "市立病院の受付で、私は言葉に詰まった。", bg: "hospital_evening" },
+            "「どなたのお見舞いですか」――名前を、知らなかった。",
+            "「ご家族の方以外は……」と、受付の人は申し訳なさそうに首を振った。",
+            "病院を出る。振り返っても、誰も待っていなかった。お別れを言わなきゃいけない人も、引き止めてくれる人も。"
+          ];
+        }
+        var t = ["病院へ向かう前に、どうしても会っておきたい人がいた。"];
+        var top = pickTop(s);
+        if (top === "ren") {
+          t.push(
+            { text: "生徒会室の扉を開けると、蓮先輩が顔を上げた。", bg: "council_evening" },
+            say("ren", "……行くんだね。あの人のところへ", { chara: "ren", expr: "normal" }),
+            "先輩は、引き止めなかった。完璧な笑顔のまま、少しだけ目を伏せた。"
+          );
+        } else if (top === "tsukasa") {
+          t.push(
+            { text: "図書室の扉を開けると、司先輩が本から顔を上げた。", bg: "library_evening" },
+            say("tsukasa", "……見つかったのか。探していた相手が", { chara: "tsukasa", expr: "normal" }),
+            "私がうなずくと、先輩は、読みかけの本を静かに閉じた。"
+          );
+        } else if (top === "yota") {
+          t.push(
+            { text: "中庭のベンチで、陽太くんが待っていた。", bg: "courtyard_evening" },
+            say("yota", "先輩。……どこか、行っちゃうんですか", { chara: "yota", expr: "sad" }),
+            "笑おうとして、うまく笑えていない顔だった。"
+          );
+        } else {
+          t.push(
+            { text: "交差点の前で、空くんが信号を見ていた。", bg: "crossing_evening" },
+            say("sora", "病院、行くんだろ。……分かるよ、顔見れば", { chara: "sora", expr: "sad" }),
+            "空くんは、手すりを握ったまま、こっちを見なかった。"
+          );
+        }
+        return t;
+      },
+      // 最も好感度の高い人物の別れへ（同点は準備で手伝った相手 → 蓮・司・陽太・空の順）。全員がライン未満なら一人エンド
+      next: function (s) {
+        if (s.vars.aff.ren < LINE && s.vars.aff.tsukasa < LINE && s.vars.aff.yota < LINE && s.vars.aff.sora < LINE) return "end_alone";
+        var top = pickTop(s);
+        return "end_bad_" + top;
+      }
+    },
+
+    // ===================================================================
+    //  一人エンド（共通バッド。解放の数え方には入れない）
+    // ===================================================================
+    end_alone: {
+      title: "ひとりの交差点",
+      chapter: "r_alone",
+      icon: "✕",
+      theme: "evening",
+      ending: { id: "alone", name: "BAD END「ひとりきりの青信号」", kind: "bad" },
+      stage: { bg: "crossing_evening", hide: "*" },
+      text: [
+        "気がつくと、私はあの交差点の前に立っていた。",
+        "夕焼けが、横断歩道の白い線を赤く染めている。転校初日の帰り道と、同じ色だった。",
+        "誰のところへも、行けなかった。誰かを選んだつもりで、私は誰のことも、ちゃんと見ていなかったのかもしれない。",
+        "あの人を探すことも、誰かを好きになることも。どちらも途中のまま、ここまで来てしまった。",
+        "信号が青に変わる。誰も、私の名前を呼ばない。",
+        "そのとき、耳の奥で、ずっと言葉にならなかった気配が、はっきりと形になった。",
+        "『今度は、ちゃんと選んで』",
+        "自分に言い聞かせたみたいな声だった。そうだね、と私はうなずいた。今度は、ちゃんと。",
+        { text: "ちりん、と鈴が鳴った。", cg: "cg_alone" }, // 一枚絵：赤信号の交差点に立つ背中と、後ろ手の鈴（結末の終わりまで）
+        "鞄の持ち手を見下ろす。鈴のキーホルダーは、少しも揺れていなかった。風も、吹いていなかった。",
+        "信号が、また赤に変わる。",
+        "――ねえ、今の声、誰？"
       ]
     },
 
     // ===================================================================
-    //  終章（トゥルールート）
+    //  トゥルールート（場面構成は変えず、t_fragments の回想だけ第2便の別れの本文に合わせた）
     // ===================================================================
     t_awake: {
       title: "目覚め",
@@ -472,13 +2177,14 @@
       fx: "dust",
       stage: { bg: "dark" },
       text: [
-        "胸の奥で、何かがほどけた。四つの記憶が、順番に流れ込んでくる。",
-        { text: "――屋上。「あなたがあの人だって言って」とすがった私の手首で、銀の細いブレスレットが鳴った。", bg: "rooftop_night" },
-        { text: "風に流れた黒くて長い髪。透明に光る爪。……私の爪は、あんなふうに塗ったことがない。" },
-        { text: "――閉架書庫。開いた新聞を押さえていた指先は、淡いピンクだった。挟んであった桜の押し花の栞。", bg: "archive_night" },
-        { text: "――中庭。「ずっとそばにいる」と約束した私の肩で、サイドポニーが跳ねた。水色の爪と、星のキーホルダー。", bg: "courtyard_night" },
-        { text: "――夜の交差点。ショートボブの耳元に、黒いヘアピンが二本。赤い爪が、冷たい手すりを握っていた。", bg: "crossing_night" },
+        "胸の奥で、何かがほどけた。四つの別れが、順番に流れ込んでくる。",
+        { text: "――生徒会室。「行っておいで」と言った蓮先輩が、最後に「桐谷さん」と呼んだ。頭を下げた私の手首で、銀の細いブレスレットが鳴った。", bg: "council_evening" },
+        { text: "肩から流れ落ちた、背中まで届く黒髪。透明に光る爪。……私の爪は、あんなふうに塗ったことがない。" },
+        { text: "――図書室。借りた覚えのない詩集を「返すのはいつでもいい」と言われた。紙を受け取った指先は、淡いピンクだった。鞄からのぞく、桜の押し花の栞。", bg: "library_evening" },
+        { text: "――中庭。「そんな音でしたっけ」と首をかしげた陽太くんの前で、サイドポニーが揺れた。からめた小指の水色の爪と、鞄の星のキーホルダー。", bg: "courtyard_evening" },
+        { text: "――夕焼けの交差点。「先に声かけてきたよな」と笑った空くんの前で、ショートボブの耳元に黒いヘアピンが二本。赤い爪が、冷たい手すりを握っていた。", bg: "crossing_evening" },
         { text: "四人の女の子。桐谷澪さん。小野寺詩織さん。早瀬ひなたさん。柚木千夏さん。", bg: "dark" },
+        "呼ばれた名前も、覚えのない約束も、違って聞こえた鈴の音も。ぜんぶ、あの子たちのものだった。",
         "私はずっと、あの子たちの体を借りて、恋をしていたんだ。終わるたびに追い出されて、そのたびにひとつずつ、こうして思い出を置いてきた。",
         "四つそろって、ようやく分かった。"
       ],
@@ -571,354 +2277,375 @@
       theme: "morning",
       fx: "petals",
       ending: { id: "true", name: "TRUE END「あの日の声」", kind: "true" },
-      stage: { bg: "street", show: [{ chara: "haruki", pos: "center", expr: "smile" }] },
+      // 一枚絵：桜の坂を並んでのぼる二人の背中。最初のページと、「画面の向こうのあなた」から終わりまで。
+      // 晴希の告白の間は、従来どおり立ち絵で見せる
+      stage: { bg: "street", cg: "cg_true" },
       text: [
         "二人で並んで、星見学園への坂をのぼった。",
-        say("haruki", "ずっと会いたかった。引っ越したあの日、言えなかったことがあるんだ"),
+        say("haruki", "ずっと会いたかった。引っ越したあの日、言えなかったことがあるんだ", { cg: null, show: [{ chara: "haruki", pos: "center", expr: "smile" }] }),
         say("haruki", "――好きだよ。あの頃から、ずっと"),
         "私の手は、もう誰の体も借りていない。何も塗っていない、私の爪。肩までの、私の髪。",
         say("yura", "……私も。"),
         "鈴が、小さく鳴った。",
-        { text: "ねえ、画面の向こうのあなた。", hide: "*" },
+        { text: "ねえ、画面の向こうのあなた。", hide: "*", cg: "cg_true" },
         say("yura", "あの朝を選んでくれて、ありがとう。あなたの声が、私をここまで連れてきてくれた。"),
         say("yura", "――本当に、ありがとう。")
       ]
     }
   };
 
+  /**
+   * 恩人を選んだときの別れの相手：最も好感度の高い人物。同点は準備で手伝った相手 → BOYS の順。
+   * 点検ツールは補助関数の中を見ないので、呼び出し側の next にも 4 人分の .vars.aff の参照（一人エンドの判定）を書いてある
+   */
+  function pickTop(s) {
+    var a = { ren: s.vars.aff.ren, tsukasa: s.vars.aff.tsukasa, yota: s.vars.aff.yota, sora: s.vars.aff.sora };
+    var prep = { ren: !!s.flags.prep_ren, tsukasa: !!s.flags.prep_tsukasa, yota: !!s.flags.prep_yota, sora: !!s.flags.prep_sora };
+    var best = null;
+    BOYS.forEach(function (id) {
+      if (best === null || a[id] > a[best] || (a[id] === a[best] && prep[id] && !prep[best])) best = id;
+    });
+    return best;
+  }
+
   // ===================================================================
-  //  4 ルート
+  //  結末（グッド・ノーマル・別れのバッド）。そのキャラのイベントで積み上げた思い出を回収する
+  //  ・ノーマル：選んだ彼の aff ≧ LINE なので、①は必ず見ている（②・③はフラグで出し分け）
+  //  ・グッド：②まで必ず見ている（③はフラグで出し分け）
+  //  ・別れ（バッド）：最も高い彼は aff ≧ LINE なので、①は必ず見ている。違和感の断片は 1 つだけ、一人エンドより弱く
+  //    （蓮＝名前の呼び違い、司・空＝記憶の小さな齟齬、陽太＝鈴の音の記憶）
   // ===================================================================
-  route(scenes, "ren", {
-    title1: "生徒会室の窓",
-    theme1: "evening",
-    bg1: "council_evening",
-    text1: function (g) {
-      return [
-        "屋上へ向かう途中、生徒会室の明かりがまだついていた。",
-        { text: "蓮先輩は、ひとりで明日の進行表を直していた。", chara: "ren", expr: "normal" },
-        say("ren", "ああ、来てくれたんだ。屋上で待つつもりが、つい手が止まらなくてね"),
-        "暗くなった窓ガラスに、私の" + g.hair + "が映っていた。",
-        "書類を受け取ろうと伸ばした指先で、" + g.nail + "が蛍光灯を跳ね返す。手首では" + g.item + "が小さく鳴った。",
-        "いつ塗ったんだっけ。一瞬だけそう思って、すぐに忘れた。",
-        say("ren", "完璧な会長でいるのも、楽じゃないよ。……なんて、君にしか言わないけど", { expr: "smile" }),
-        "――何と言おう。"
-      ];
-    },
-    choice1: ["「今日はもう休んでください」と書類を取り上げる", "「さすが会長です」と笑う"],
-    title2: "屋上の夜",
-    theme2: "night",
-    bg2: "rooftop_night",
-    text2: function () {
-      return [
-        "屋上には、キャンプファイヤーの火の粉が届いていた。",
-        { text: "「ひとつ、聞いてもいいかな」", speaker: "ren", chara: "ren", expr: "normal" },
-        say("ren", "君がずっと探している人。交差点で君を助けた人。……あれは、僕じゃない"),
-        say("ren", "朝のあの時間、僕は生徒会室にいた。――残念だな。僕だったら、よかったのに", { expr: "sad" }),
-        "完璧な人の声が、ほんの少しだけ揺れていた。",
-        "――ここが、岐路だ。耳の奥で、誰かが息をひそめている。"
-      ];
-    },
-    choice2: ["「完璧じゃない先輩が好きです」と伝える", "何も言わず、隣で火を見る", "「あなたがあの人だと言って」とすがる"],
-    title3: "火の粉",
-    text3: function (s) {
-      if (s.flags.bad_ren) return [{ text: "先輩の制服の袖を、私は強くつかんでいた。", chara: "ren", expr: "sad" }];
-      return s.vars.aff.ren >= GOOD_MIN ? [{ text: "蓮先輩は目を見開いて、それから、子どもみたいに笑った。", chara: "ren", expr: "smile" }] : [{ text: "火の粉が消えるまで、私たちは黙って並んでいた。", chara: "ren", expr: "normal" }];
-    },
-    next3: function (s) {
-      if (s.flags.bad_ren) return "end_bad_ren";
-      return s.vars.aff.ren >= GOOD_MIN ? "end_good_ren" : "end_normal_ren";
-    },
+  function endings(id, R) {
+    scenes["end_normal_" + id] = {
+      title: R.endNormal.title,
+      chapter: "r_" + id,
+      icon: "☆",
+      theme: "evening",
+      ending: { id: "normal_" + id, name: R.endNormal.name, kind: "normal" },
+      text: R.endNormal.text
+    };
+    scenes["end_bad_" + id] = {
+      title: R.endBad.title,
+      chapter: "r_" + id,
+      icon: "✕",
+      theme: "evening",
+      fx: "dust",
+      ending: { id: "bad_" + id, name: R.endBad.name, kind: "bad" },
+      text: R.endBad.text
+    };
+    scenes["end_good_" + id] = {
+      title: R.endGood.title,
+      chapter: "r_" + id,
+      icon: "♡",
+      theme: "evening",
+      fx: "petals",
+      ending: { id: "good_" + id, name: R.endGood.name, kind: "another" },
+      text: R.endGood.text
+    };
+  }
+
+  endings("ren", {
     endNormal: {
       title: "生徒会の仲間",
       name: "NORMAL END「会長の隣」",
-      text: [
-        { text: "星見祭が終わって、私は生徒会の手伝いを続けることになった。", chara: "ren", expr: "smile" },
-        say("ren", "君がいると、仕事が早く終わる。……助かってるよ、本当に"),
-        "先輩の隣は、居心地がよかった。それ以上の言葉は、どちらからも出なかった。",
-        "助けてくれたあの人は、まだ見つからない。"
-      ]
+      text: function (s) {
+        var t = [{ text: "星見祭が終わって、私は生徒会の手伝いを続けることになった。", chara: "ren", expr: "smile" }];
+        if (s.flags.ren1_fix) t.push("書類の確かめ係は、いつの間にか私の仕事になっていた。先輩は、一枚につき一回しか確かめなくなった。");
+        else t.push("先輩の机は、いつ行ってもきれいに片付いていた。床に紙が散らばることは、もうなかった。");
+        t.push(
+          say("ren", "君がいると、仕事が早く終わる。……助かってるよ、本当に"),
+          "先輩の隣は、居心地がよかった。それ以上の言葉は、どちらからも出なかった。"
+        );
+        if (s.flags.done_ren2) t.push("屋上で見た、白くなった指先。あれから先輩は、私の前でも、あの顔をあまり見せなくなった。");
+        t.push(
+          "一度だけ、先輩が生徒会室の机で眠っていたことがある。起こさずに、椅子の背の上着を肩に掛けて帰った。",
+          "次の日、先輩は何も言わなかった。私の机に、付箋が一枚だけ貼ってあった。几帳面な字で、『ありがとう』。"
+        );
+        t.push(
+          { text: "市立病院には、一度だけ行った。名前の分からないあの人へ、受付に手紙を預けて帰った。", hide: "*" },
+          "返事は、まだ来ない。生徒会室の窓から、今日も病院の白い建物が小さく見える。"
+        );
+        return t;
+      }
     },
     endBad: {
-      title: "言わせた言葉",
-      name: "BAD END「借りものの王子様」",
+      title: "閉まる扉",
+      name: "BAD END「誰かの呼び名」",
       // 4 つ目のバッド：自分は未到達で、ほかの 3 つは到達済み（その周の初期フラグ）
       text: function (s) {
-        return withInterlude(
-          [
-            { text: "「……分かった。僕が、あの人だ」", speaker: "ren", chara: "ren", expr: "sad" },
-            "先輩はやさしいから、そう言ってくれた。その声が、あの日の声と少しも似ていないことに、私は気づいていた。",
-            { text: "その瞬間、足元がふっと消えた。", hide: "*", fx: "shake" },
-            "引きはがされるように、私は何かから外へ落ちていった。",
-            "最後に見えたのは、先輩の袖をつかむ自分の手。" + GIRLS.ren.nail + "の爪と、" + GIRLS.ren.item + "。",
-            "――私の手、だったろうか。",
-            { text: "暗くなる。何もかも。", bg: "dark" }
-          ],
-          !s.flags.seen_bad_ren && !!s.flags.seen_bad_tsukasa && !!s.flags.seen_bad_yota && !!s.flags.seen_bad_sora
+        var t = [
+          { text: "「……分かった。行っておいで。君が探していた人のところへ」", speaker: "ren", chara: "ren", expr: "sad" },
+          "先輩はやさしいから、そう言ってくれた。その声がほんの少しだけ震えていたことに、私は気づいていた。"
+        ];
+        if (s.flags.ren1_kneel) t.push("床に散らばった資料を、二人で拾った日のこと。");
+        else t.push("十年分の資料の箱を、二人で開けた日のこと。");
+        if (s.flags.done_ren2) t.push("屋上で、挨拶の練習を聞かせてくれたこと。人前が苦手だと、私にだけ話してくれたこと。");
+        if (s.flags.fest_ren) t.push("祭りの夜、屋上の特等席で、並んで火の粉を見たこと。");
+        t.push(
+          say("ren", "僕は、ここで待っていたりはしないよ。君が振り返らなくていいように", { expr: "normal" }),
+          "ありがとうございました、と頭を下げる。顔を上げると、先輩はもう、いつもの完璧な笑顔に戻っていた。",
+          say("ren", "気をつけて。……桐谷さん", { expr: "smile" }),
+          "一瞬、誰のことかと思った。",
+          "聞き返そうとしたときには、扉はもう閉まっていた。――先輩は、私をそう呼んでいたんだっけ。",
+          { text: "病院へ続く坂の途中で、夕焼けが、急に色を失った。", hide: "*" },
+          { text: "足元から、静かに暗くなっていく。", bg: "dark" }
         );
+        return withInterlude(t, !s.flags.seen_bad_ren && !!s.flags.seen_bad_tsukasa && !!s.flags.seen_bad_yota && !!s.flags.seen_bad_sora);
       }
     },
     endGood: {
       title: "王子様の素顔",
       name: "GOOD END「完璧じゃない君へ」",
-      text: [
-        { text: "「僕の弱いところを、好きだと言ってくれたのは君が初めてだ」", speaker: "ren", chara: "ren", expr: "smile" },
-        say("ren", "君を好きになってもいいかな。――いや、もう好きなんだけど"),
-        "先輩の指が、私の" + GIRLS.ren.hair + "をそっとすくった。",
-        say("ren", "きれいな髪だね。初めて会った日から、ずっと思ってた"),
-        "夜風の中で、私はうなずいた。助けてくれたあの人のことは、少しだけ遠くなった。"
-      ]
+      text: function (s) {
+        var t = [];
+        if (s.flags.ren2_honest) t.push({ text: "先輩は、机の引き出しから星見祭の進行表の控えを出した。『開会の挨拶　会長』の横に、鉛筆の『練習済み』が残っている。", chara: "ren", expr: "normal" });
+        else t.push({ text: "先輩は、机の引き出しから星見祭の進行表の控えを出した。屋上で、二人で最後の行まで埋めた白い紙。", chara: "ren", expr: "normal" });
+        if (s.flags.ren1_kneel) t.push(say("ren", "最初の日、資料を床にばらまいた僕を、君は笑わなかった。黙って隣にしゃがんでくれた"));
+        else if (s.flags.ren1_fix) t.push(say("ren", "最初の日、逆さまに綴じた進行表を、君は見逃さなかった。言ってくれて、うれしかったんだ"));
+        else t.push(say("ren", "最初の日から、君の前でだけは、うまく取りつくろえなかった"));
+        t.push(say("ren", "屋上で、手が震えるって話したのも、君が初めてだった"));
+        if (s.flags.ren3_radio) t.push(say("ren", "祭りの夜、無線で噛んだ君の声。……あれを思い出すと、マイクの前でも笑えるんだ", { expr: "smile" }));
+        else if (s.flags.fest_ren) t.push(say("ren", "祭りの夜、屋上の特等席に、君がいてくれた。それだけで、最後まで進行表どおりにやれた", { expr: "smile" }));
+        t.push(
+          say("ren", "僕の弱いところを知っていて、それでも隣にいてくれたのは、君が初めてだ", { expr: "normal" }),
+          // 一枚絵：夕焼けの生徒会室で向き合う告白（結末の終わりまで。絵の間は立ち絵を出さないので expr を付けない）
+          say("ren", "君を好きになってもいいかな。――いや、もう好きなんだけど", { cg: "cg_good_ren", hide: "*" }),
+          "先輩の指先は、まだ少しだけ震えていた。私はその手を、両手で包んだ。三回確かめなくても、大丈夫。",
+          say("ren", "……やっぱり、もう一回だけ確かめてもいいかな"),
+          "何を、と聞く前に、先輩は私の手を握り直した。",
+          say("ren", "夢じゃないか。……うん。一回で、ちゃんと分かった"),
+          "窓の向こうに、市立病院の白い建物が小さく見えた。ありがとうは、いつか必ず言いに行く。",
+          "でも今は、この手を離したくなかった。夕焼けの生徒会室で、私はうなずいた。"
+        );
+        return t;
+      }
     }
   });
 
-  route(scenes, "tsukasa", {
-    title1: "閉館後の図書室",
-    theme1: "evening",
-    bg1: "library_evening",
-    text1: function (g) {
-      return [
-        "後夜祭の喧騒が嘘みたいに、旧校舎は静かだった。",
-        { text: "司先輩は、閉館後の図書室で、返却された本を一冊ずつ棚に戻していた。", chara: "tsukasa", expr: "normal" },
-        say("tsukasa", "……来たのか。祭りはいいのか"),
-        "ガラス戸に映る私の髪は、" + g.hair + "。本を受け取る指先は、" + g.nail + "だった。",
-        "鞄から、" + g.item + "がのぞいていた。いつから持っていたんだろう。気にしたのは、ほんの一瞬だけ。",
-        say("tsukasa", "前に、交差点のことを調べたいと言っていたな。……閉架に、あの日の新聞がある"),
-        "――どうしよう。"
-      ];
-    },
-    choice1: ["「先輩と一緒に読みたいです」と頼む", "「今日はやめておきます」と首を振る"],
-    title2: "閉架の鍵",
-    theme2: "night",
-    bg2: "archive_night",
-    text2: function () {
-      return [
-        "閉架書庫の扉の前で、先輩は鍵束を握ったまま立ち止まった。",
-        { text: "「ひとつ言っておく。俺は、あの日の朝、交差点にはいなかった」", speaker: "tsukasa", chara: "tsukasa", expr: "normal" },
-        say("tsukasa", "君が探しているのが俺じゃないことは分かってる。それでも――君が何を探しているのか、知りたいと思った"),
-        "冷たい声の奥で、何かが震えていた。",
-        "――ここが、岐路だ。どこかで、誰かが私の代わりに息をのむ。"
-      ];
-    },
-    choice2: ["「探しているのは、先輩かもしれません」と言う", "黙って先輩の隣に立つ", "鍵を取って、ひとりで閉架を開ける"],
-    title3: "古い紙のにおい",
-    text3: function (s) {
-      if (s.flags.bad_tsukasa) return [{ text: "先輩の制止を振り切って、私は暗い書庫へ入った。", hide: "*" }];
-      return s.vars.aff.tsukasa >= GOOD_MIN ? [{ text: "先輩は鍵束を下ろして、少しだけ笑った。初めて見る顔だった。", chara: "tsukasa", expr: "smile" }] : [{ text: "結局、私たちは扉を開けずに、閲覧席で並んで本を読んだ。", chara: "tsukasa", expr: "normal" }];
-    },
-    next3: function (s) {
-      if (s.flags.bad_tsukasa) return "end_bad_tsukasa";
-      return s.vars.aff.tsukasa >= GOOD_MIN ? "end_good_tsukasa" : "end_normal_tsukasa";
-    },
+  endings("tsukasa", {
     endNormal: {
       title: "閲覧席",
       name: "NORMAL END「栞のあいだ」",
-      text: [
-        { text: "それから毎日、閉館までの一時間を、私は図書室で過ごした。", chara: "tsukasa", expr: "normal" },
-        say("tsukasa", "……その本、読み終わったら感想を聞かせろ"),
-        "それだけの約束が、ページをめくるたびに少しずつ増えていった。",
-        "あの日の新聞は、まだ閉架の奥にある。"
-      ]
+      text: function (s) {
+        var t = [{ text: "それから毎日、閉館までの一時間を、私は図書室で過ごした。", chara: "tsukasa", expr: "normal" }];
+        if (s.flags.tsukasa1_quiet) t.push("閉架の棚卸しで合った、言葉のいらない間合いは、閲覧席でも変わらなかった。");
+        else t.push("先輩は相変わらず口数が少なくて、私が話しかけると、三回に一回だけ返事をくれた。");
+        t.push(
+          say("tsukasa", "……その本、読み終わったら感想を聞かせろ"),
+          "それだけの約束が、ページをめくるたびに少しずつ増えていった。",
+          "先輩の卒業まで、あと一年もない。そのことは、二人とも口にしなかった。"
+        );
+        if (s.flags.done_tsukasa2) t.push("あの日の新聞は、今も閉架の奥にある。『けが人あり』の記事を、私はもう読み返さない。");
+        t.push(
+          { text: "病院のあの人には、手紙を一通だけ書いた。出したことは、先輩にだけ話した。", hide: "*" },
+          "先輩は「そうか」と言って、私の読みかけの本に、黙って栞を挟んでくれた。"
+        );
+        return t;
+      }
     },
     endBad: {
-      title: "閉架の奥",
-      name: "BAD END「読んではいけない記事」",
+      title: "貸出カード",
+      name: "BAD END「覚えのない貸出カード」",
       // 4 つ目のバッド：自分は未到達で、ほかの 3 つは到達済み（その周の初期フラグ）
       text: function (s) {
-        return withInterlude(
-          [
-            "埃をかぶった新聞の束を、私は一枚ずつめくった。",
-            "四月の地方版。交差点の事故。――『星見学園に転入予定の女子生徒（16）が』",
-            "名前のところだけ、にじんで読めなかった。",
-            { text: "息ができない。紙が、指の間からすり抜けていく。", fx: "shake" },
-            "新聞を押さえていた指先は、" + GIRLS.tsukasa.nail + "。床に落ちた" + GIRLS.tsukasa.item + "。",
-            "――私の、だったろうか。",
-            { text: "扉の向こうで、先輩が誰かの名前を呼んでいた。私のじゃない名前を。", bg: "dark" }
-          ],
-          !s.flags.seen_bad_tsukasa && !!s.flags.seen_bad_ren && !!s.flags.seen_bad_yota && !!s.flags.seen_bad_sora
+        var t = [say("tsukasa", "病院か。……あの記事の『けが人』だな", { chara: "tsukasa", expr: "normal" })];
+        if (s.flags.done_tsukasa2) t.push("うなずくと、先輩はカウンターの引き出しから、一枚の紙を出した。あの日の記事の写しを、丁寧に清書したものだった。");
+        else t.push("うなずくと、先輩はカウンターの引き出しから、一枚の紙を出した。市立病院までの道が、丸い字で書いてあった。");
+        t.push(say("tsukasa", "持っていけ。……俺には、これくらいしかできない"));
+        if (s.flags.tsukasa1_card) t.push("閉架の棚卸し。星の図鑑に残っていた、丸い字の貸出カード。");
+        else t.push("閉架の棚卸し。暖房の管が、かこん、と鳴っていた静かな午後。");
+        if (s.flags.fest_tsukasa) t.push("祭りの夜、書庫の窓から、二人で探した白い星。");
+        t.push(
+          say("tsukasa", "それと――前に借りていった詩集。返すのは、いつでもいい"),
+          "詩集。……借りた覚えは、なかった。",
+          "言い返す前に、先輩はもうカウンターの向こうで、背を向けていた。",
+          { text: "図書室の扉を閉める。西日の差す廊下が、やけに長く見えた。", hide: "*" },
+          { text: "歩いても、歩いても、廊下の先が暗くなっていく。", bg: "dark" }
         );
+        return withInterlude(t, !s.flags.seen_bad_tsukasa && !!s.flags.seen_bad_ren && !!s.flags.seen_bad_yota && !!s.flags.seen_bad_sora);
       }
     },
     endGood: {
       title: "返却期限",
       name: "GOOD END「貸出期限のない恋」",
-      text: [
-        { text: "「探し物が見つかるまで、ここに通えばいい」", speaker: "tsukasa", chara: "tsukasa", expr: "smile" },
-        say("tsukasa", "……見つかったあとも、来てくれるとうれしい"),
-        "先輩は、私の" + GIRLS.tsukasa.item + "を本の間から抜いて、手のひらに載せてくれた。",
-        say("tsukasa", "落としていた。大事なものなんだろう"),
-        "大事なもの。そうだったかな、と思いながら、私はそれを握りしめた。"
-      ]
+      text: function (s) {
+        var t = [{ text: "先輩はカウンターの奥から、一冊の本を出した。閉架で見つけた、あの古い星の図鑑だった。", chara: "tsukasa", expr: "normal" }];
+        if (s.flags.tsukasa1_card) t.push("裏表紙のポケットには、『久遠司　一年』のカードの下に、真新しいカードが一枚増えていた。名前の欄は、まだ空いている。");
+        else t.push("裏表紙のポケットに、真新しい貸出カードが一枚入っていた。名前の欄は、まだ空いている。");
+        t.push(say("tsukasa", "閉架の本は、委員の許可がないと貸し出せない。……許可する"));
+        if (s.flags.tsukasa2_honest) t.push(say("tsukasa", "分からないことは、分からないままでいい。前にそう言ったな。――だが、ひとつだけ、分かっていることがある"));
+        else t.push(say("tsukasa", "君のことは、まだよく分からない。――だが、ひとつだけ、分かっていることがある"));
+        if (s.flags.tsukasa3_light) t.push(say("tsukasa", "祭りの夜、届いたならうれしいと君は言った。……だから、届くうちに言っておく"));
+        t.push(
+          say("tsukasa", "君が来る放課後が、いつの間にか、一日でいちばん待ち遠しい時間になっていた"),
+          // 一枚絵：西日の図書室で図鑑を差し出す告白（結末の終わりまで。絵の間は立ち絵を出さない）
+          say("tsukasa", "……好きだ。返却期限は、書かないでおく", { cg: "cg_good_tsukasa", hide: "*" }),
+          "図鑑を受け取る。先輩の耳が、西日よりも赤かった。",
+          say("tsukasa", "……感想は、急がなくていい。卒業までに聞かせろ"),
+          "卒業しても、と言いかけて、やめた。代わりに、図鑑を胸に抱えてうなずいた。先輩は、それで分かったという顔をした。",
+          "病院のあの人に、ありがとうを言いに行く日のことを、私はときどき考える。その日は、この人に付き添ってもらおう。",
+          "閉館の札が掛かった図書室で、私は貸出カードの空いた欄を、そっと指でなぞった。"
+        );
+        return t;
+      }
     }
   });
 
-  route(scenes, "yota", {
-    title1: "中庭のベンチ",
-    theme1: "night",
-    bg1: "courtyard_night",
-    text1: function (g) {
-      return [
-        "中庭のベンチで、陽太くんは屋台の残りのりんご飴を二本持って待っていた。",
-        { text: "「先輩！　来てくれた！　はい、これ。一本は先輩の」", speaker: "yota", chara: "yota", expr: "smile" },
-        "受け取ろうとして、自分の指先が目に入った。" + g.nail + "の爪。",
-        "噴水の水面に、" + g.hair + "が揺れている。鞄では" + g.item + "が街灯を映していた。",
-        "陽太くんの好きな色だね、と言われて、そうだったかな、と笑った。",
-        say("yota", "先輩、明日もここ来てくれます？　来てくれないと、僕、拗ねますよ", { expr: "normal" }),
-        "――どうしよう。"
-      ];
-    },
-    choice1: ["「明日も来るね」と笑う", "「考えておく」とはぐらかす"],
-    title2: "噴水の前",
-    theme2: "night",
-    bg2: "courtyard_night",
-    text2: function () {
-      return [
-        { text: "りんご飴を食べ終えたころ、陽太くんが急に黙った。", chara: "yota", expr: "sad" },
-        say("yota", "先輩。僕、ほんとは甘えてるふりしてるだけなんです。置いていかれるのが、怖いから"),
-        say("yota", "小さいころ、兄ちゃんが事故で……だから先輩が事故に遭いかけたって聞いて、すごく怖かった"),
-        "いつも明るい声が、ほんの少しかすれていた。",
-        "――ここが、岐路だ。耳の奥で、誰かが答えを待っている。"
-      ];
-    },
-    choice2: ["「怖いなら、怖いって言っていいよ」と手を握る", "黙って頭をなでる", "「ずっとそばにいる」と約束する"],
-    title3: "りんご飴の棒",
-    text3: function (s) {
-      if (s.flags.bad_yota) return [{ text: "「……本当に？」と、陽太くんが小指を差し出した。", chara: "yota", expr: "smile" }];
-      return s.vars.aff.yota >= GOOD_MIN ? [{ text: "陽太くんは私の手を握り返して、泣きそうな顔で笑った。", chara: "yota", expr: "smile" }] : [{ text: "陽太くんはくすぐったそうに目を細めて、それ以上は何も言わなかった。", chara: "yota", expr: "normal" }];
-    },
-    next3: function (s) {
-      if (s.flags.bad_yota) return "end_bad_yota";
-      return s.vars.aff.yota >= GOOD_MIN ? "end_good_yota" : "end_normal_yota";
-    },
+  endings("yota", {
     endNormal: {
       title: "かわいい後輩",
       name: "NORMAL END「拗ねる後輩」",
-      text: [
-        { text: "次の日も、その次の日も、陽太くんは中庭で私を待っていた。", chara: "yota", expr: "smile" },
-        say("yota", "先輩、今日の玉子焼きは何味ですか？"),
-        "かわいい後輩。今はまだ、それでいいのかもしれない。",
-        "助けてくれたあの人のことは、少しずつ思い出さなくなっていた。"
-      ]
+      text: function (s) {
+        var t = [
+          { text: "次の日も、その次の日も、陽太くんは中庭で私を待っていた。", chara: "yota", expr: "smile" },
+          say("yota", "先輩、今日の玉子焼きは何味ですか？")
+        ];
+        if (s.flags.yota1_promise) t.push("明日も来るね、と言ったあの日から、中庭の約束は一日も途切れていない。");
+        else t.push("考えておく、とはぐらかしたあの日のことを、彼は今でも時々持ち出して、わざとらしく拗ねてみせる。");
+        t.push(
+          "「先輩、僕のこと、弟みたいって思ってるでしょ」と、ある日彼は言った。",
+          "違う、と言おうとして、うまく言葉が見つからなかった。陽太くんは笑って、「今はそれでいいです。今は」と繰り返した。",
+          "かわいい後輩。今はまだ、それでいいのかもしれない。"
+        );
+        if (s.flags.done_yota2) t.push("月命日には、陽太くんはベンチに白い花を置く。その日だけは、私も黙って隣に座る。");
+        t.push(
+          { text: "市立病院の前を通るたび、私の足は少しだけ止まる。", hide: "*" },
+          "中には入れないまま、季節が変わろうとしていた。鈴の音に振り向くのは、今では陽太くんのほうが先だ。"
+        );
+        return t;
+      }
     },
     endBad: {
       title: "指切り",
       name: "BAD END「守れない約束」",
       // 4 つ目のバッド：自分は未到達で、ほかの 3 つは到達済み（その周の初期フラグ）
       text: function (s) {
-        return withInterlude(
-          [
-            "小指をからめた、その瞬間だった。",
-            { text: "からめたはずの指が、ほどけていく。", fx: "shake" },
-            { text: "「先輩……？　先輩、どうしたんですか、先輩！」", speaker: "yota", chara: "yota", expr: "sad" },
-            "陽太くんの声が遠い。ずっとそばにいる、なんて。私には、最初から言えない約束だったんだ。",
-            "最後に見えたのは、ほどけた小指の" + GIRLS.yota.nail + "と、" + GIRLS.yota.item + "。",
-            "――私の、だったろうか。",
-            { text: "噴水の音だけが、暗がりに残った。", hide: "*", bg: "dark" }
-          ],
-          !s.flags.seen_bad_yota && !!s.flags.seen_bad_ren && !!s.flags.seen_bad_tsukasa && !!s.flags.seen_bad_sora
+        var t = [
+          "病院へ行くこと。ずっと探していた人に、会いに行くこと。話し終えると、陽太くんは長いあいだ黙っていた。",
+          say("yota", "……行ってください。先輩がずっと探してた人でしょ。僕、引き止めるほど子どもじゃないです", { chara: "yota", expr: "smile" })
+        ];
+        if (s.flags.yota2_hold) t.push("噴水の前で、怖いと言って握り返してくれた手。");
+        else if (s.flags.done_yota2) t.push("噴水の前で、お兄さんの話をしてくれた午後。");
+        else t.push("噴水の裏で、二人で見つけた鈴つきの鍵。");
+        if (s.flags.yota3_pinky) t.push("祭りの夜、震えながらからめた小指。");
+        t.push(
+          { text: "「……また明日、会えますよね」と、陽太くんが小指を差し出した。", chara: "yota", expr: "sad" },
+          "小指をからめる。そのとき、鞄の鈴が、ちりん、と鳴った。",
+          say("yota", "……あれ。先輩の鈴、そんな音でしたっけ", { expr: "normal" }),
+          "え、と聞き返す。陽太くんは自分でも不思議そうに首をかしげて、それから笑った。",
+          say("yota", "気のせいです。兄ちゃんのと、聞き間違えたかな", { expr: "smile" }),
+          "いつもと同じ音のはずだった。――同じ音、だったはずだ。",
+          { text: "また明日、と言えないまま、私は中庭をあとにした。", hide: "*" },
+          { text: "噴水の音が、背中のほうで、遠く、暗くなっていった。", bg: "dark" }
         );
+        return withInterlude(t, !s.flags.seen_bad_yota && !!s.flags.seen_bad_ren && !!s.flags.seen_bad_tsukasa && !!s.flags.seen_bad_sora);
       }
     },
     endGood: {
       title: "明日の約束",
       name: "GOOD END「甘えん坊の本音」",
-      text: [
-        { text: "「先輩。……好きです。甘えたいからじゃなくて、本気で」", speaker: "yota", chara: "yota", expr: "smile" },
-        say("yota", "だから、明日のことだけ約束してください。明日も、ここで会うって"),
-        "明日のことだけ。それなら、私にも約束できる気がした。",
-        "風が吹いて、" + GIRLS.yota.hair + "が揺れた。陽太くんがそれを見て、先輩らしい髪型、と笑った。",
-        "私はうなずいて、陽太くんの手を握った。"
-      ]
+      text: function (s) {
+        var t = [{ text: "「先輩。……好きです。甘えたいからじゃなくて、本気で」", speaker: "yota", chara: "yota", expr: "smile" }];
+        if (s.flags.yota2_hold) t.push(say("yota", "噴水の前で、怖いなら怖いって言っていいって、言ってくれたでしょ。あれから僕、ちゃんと言えるようになったんです", { expr: "normal" }));
+        else t.push(say("yota", "兄ちゃんの話、最後まで聞いてくれたの、先輩だけです", { expr: "normal" }));
+        t.push(
+          say("yota", "だから、言います。先輩がいなくなるのが、怖い。……でも、それより、先輩といたい"),
+          say("yota", "明日のことだけ、約束してください。明日も、ここで会うって")
+        );
+        // 一枚絵：小指を差し出して笑う陽太（3 通りの本文のどれでも、ここから結末の終わりまで。絵の間は立ち絵を出さない）
+        if (s.flags.yota3_pinky) t.push({ text: "陽太くんは、祭りの夜と同じように小指を差し出した。今度は、少しも震えていなかった。", cg: "cg_good_yota", hide: "*" });
+        else if (s.flags.yota1_promise) t.push({ text: "陽太くんは、少し迷ってから小指を差し出した。初めて会った頃、途中でしまいこんだ小指を。", cg: "cg_good_yota", hide: "*" });
+        else t.push({ text: "陽太くんは、少し迷ってから、小指を差し出した。", cg: "cg_good_yota", hide: "*" });
+        t.push(
+          "明日のことだけ。それなら、私にも約束できる気がした。",
+          "小指をからめると、鞄の鈴が、ちりんと鳴った。",
+          "陽太くんは、もう振り向かなかった。私の顔だけを見て、笑っていた。",
+          say("yota", "明日も、あさっても、その次も。……毎日、明日の約束をしに来ますから"),
+          "それじゃ約束がひとつじゃないよ、と笑うと、陽太くんは「ばれました？」と舌を出した。"
+        );
+        return t;
+      }
     }
   });
 
-  route(scenes, "sora", {
-    title1: "放課後の教室",
-    theme1: "evening",
-    bg1: "classroom_evening",
-    text1: function (g) {
-      return [
-        "二年B組の教室に、空くんはひとりで残っていた。",
-        { text: "「お、来た来た。後夜祭サボって、俺と教室デート？」", speaker: "sora", chara: "sora", expr: "smile" },
-        "黒板には、あの交差点の地図が描かれていた。信号の時間、車の流れ、事故の時刻まで、細かく。",
-        "チョークを受け取った私の指先は、" + g.nail + "。黒板の脇の鏡に、" + g.hair + "と" + g.item + "が映っていた。",
-        "いつもの私だ。――そう思うのに、ほんの少しだけ、引っかかった。",
-        say("sora", "あの信号、歩行者用の青が短すぎんだよ。署名集めて、市に出そうと思ってさ", { expr: "normal" }),
-        "――どう答えよう。"
-      ];
-    },
-    choice1: ["「手伝わせて」と署名用紙を受け取る", "「空くんって意外と真面目だね」とからかう"],
-    title2: "夜の帰り道",
-    theme2: "night",
-    bg2: "crossing_night",
-    text2: function () {
-      return [
-        "帰り道、空くんは遠回りして、あの交差点の前で立ち止まった。",
-        { text: "「白状すると、俺さ。あの朝、ここにいたんだ」", speaker: "sora", chara: "sora", expr: "sad" },
-        say("sora", "見てただけ。動けなかった。誰かが走っていって――気づいたら、終わってた"),
-        say("sora", "だから、お前を助けたのは俺じゃない。……ごめんな"),
-        "軽い声のまま、空くんは手すりを強く握っていた。",
-        "――ここが、岐路だ。耳の奥の誰かが、私と一緒に立ちすくむ。"
-      ];
-    },
-    choice2: ["「話してくれてありがとう」と手すりの手に触れる", "黙って信号が変わるのを待つ", "「あの人を探しに行く」と交差点へ駆け出す"],
-    title3: "赤信号",
-    text3: function (s) {
-      if (s.flags.bad_sora) return [{ text: "「おい、待て、赤だぞ！」", speaker: "sora", chara: "sora", expr: "sad" }];
-      return s.vars.aff.sora >= GOOD_MIN ? [{ text: "空くんは、ゆっくりと手すりから手を離した。", chara: "sora", expr: "smile" }] : [{ text: "信号が三回変わるまで、私たちはそこに立っていた。", chara: "sora", expr: "normal" }];
-    },
-    next3: function (s) {
-      if (s.flags.bad_sora) return "end_bad_sora";
-      return s.vars.aff.sora >= GOOD_MIN ? "end_good_sora" : "end_normal_sora";
-    },
+  endings("sora", {
     endNormal: {
       title: "署名用紙",
       name: "NORMAL END「隣の席の真面目くん」",
-      text: [
-        { text: "署名は、一か月で三百人分集まった。", chara: "sora", expr: "smile" },
-        say("sora", "お前のおかげ。……なーんて、照れるから言わねえけど"),
-        "隣の席の空くんは、相変わらず軽くて、相変わらず真面目だった。",
-        "あの交差点の信号は、夏休みの前に少しだけ長くなった。"
-      ]
+      text: function (s) {
+        var t = [
+          { text: "署名は、星見祭のあとも少しずつ増えて、五百人分になった。", chara: "sora", expr: "smile" },
+          say("sora", "お前のおかげ。……なーんて、照れるから言わねえけど")
+        ];
+        if (s.flags.sora1_speak) t.push("部室で三年生を黙らせた日のことを、空くんは今でも、ほかの人に自慢げに話す。言ったのは私なのに。");
+        t.push(
+          "隣の席の空くんは、相変わらず軽くて、相変わらず真面目だった。",
+          "授業中、色分けされたノートの切れ端が回ってくる。『次は駅前の歩道橋。手伝う？』――返事を書いて、こっそり返した。"
+        );
+        if (s.flags.done_sora2) t.push("あの朝のことは、あの夜から一度も話していない。話さなくてもいい、と思えるくらいには、隣にいる。");
+        t.push(
+          { text: "あの交差点の信号は、夏休みの前に少しだけ長くなった。", hide: "*" },
+          "長くなった最初の青を、私たちはクラスの何人かと一緒に、わいわい言いながら渡った。二人きりでは、なかった。",
+          "渡りきったところで、病院の白い建物が見えた。今度、手紙を出そう。そう思った。"
+        );
+        return t;
+      }
     },
     endBad: {
-      title: "夜の交差点",
+      title: "点滅",
       name: "BAD END「青を待てない」",
       // 4 つ目のバッド：自分は未到達で、ほかの 3 つは到達済み（その周の初期フラグ）
       text: function (s) {
-        return withInterlude(
-          [
-            "横断歩道の真ん中で、私は振り向いた。",
-            { text: "ヘッドライトが、白く膨らむ。", fx: "flash" },
-            "――知っている。この光を、私は前にも見た。",
-            "最後に見えたのは、手すりから離れた自分の手の" + GIRLS.sora.nail + "い爪。耳元の" + GIRLS.sora.item + "。",
-            "――私の、だったろうか。",
-            { text: "空くんが私を呼んでいた。私の知らない名前で。", hide: "*", bg: "dark" }
-          ],
-          !s.flags.seen_bad_sora && !!s.flags.seen_bad_ren && !!s.flags.seen_bad_tsukasa && !!s.flags.seen_bad_yota
+        var t = [say("sora", "止めねえよ。俺、あの朝も、止められなかったし", { chara: "sora", expr: "sad" })];
+        if (s.flags.sora1_help) t.push("二人で半分ずつ持った、署名用紙の束。");
+        else t.push("黒板の地図の、横断歩道の真ん中の小さなバツ印。");
+        if (s.flags.done_sora2) t.push("夜の交差点で、あの朝のことを話してくれた、冷たい手。");
+        if (s.flags.sora3_promise) t.push("いちばん最初の長い青を、一緒に渡る約束。");
+        t.push(
+          say("sora", "……なあ。初めて会った日もさ、お前、ここで先に声かけてきたよな。『三島くん？』って", { expr: "normal" }),
+          "そうだったろうか。私の覚えている最初の言葉は、空くんの「……ん？」だった。",
+          "聞き返す前に、歩行者用の信号が点滅しはじめた。",
+          say("sora", "ほら、行けよ。ここの青、短いから", { expr: "smile" }),
+          "私は走った。点滅する青の下を、振り返らずに。",
+          { text: "渡りきって振り返ると、空くんは赤信号の向こうで、まだ手すりを握っていた。", hide: "*" },
+          { text: "信号の赤だけが、暗がりの中で、いつまでも光っていた。", bg: "dark" }
         );
+        return withInterlude(t, !s.flags.seen_bad_sora && !!s.flags.seen_bad_ren && !!s.flags.seen_bad_tsukasa && !!s.flags.seen_bad_yota);
       }
     },
     endGood: {
       title: "青信号",
       name: "GOOD END「冗談じゃない言葉」",
-      text: [
-        { text: "「なあ。冗談に聞こえないように言うの、むずいんだけど」", speaker: "sora", chara: "sora", expr: "normal" },
-        say("sora", "好きだ。――はい、今の本気。笑うなよ", { expr: "smile" }),
-        "信号が青に変わった。空くんは私の手を取って、ゆっくり横断歩道を渡った。",
-        "渡りきったところで、彼は私の" + GIRLS.sora.item + "を直してくれた。",
-        say("sora", "ずれてた。……似合ってる、それ"),
-        "あの朝のことは、もう怖くなかった。"
-      ]
+      text: function (s) {
+        var t = [
+          say("sora", "署名、市に出してきた。夏休み前には、ここの青、少し長くなるって", { chara: "sora", expr: "smile" })
+        ];
+        if (s.flags.sora1_speak) t.push(say("sora", "部室で、お前が前に出てくれた日から、ちょっと思ってたんだけどさ", { expr: "normal" }));
+        if (s.flags.sora2_thanks) t.push(say("sora", "あの朝のこと、ちゃんと話せたのは、お前だけだ。……話してよかったって、思えたのも", { expr: "normal" }));
+        if (s.flags.sora3_promise) t.push(say("sora", "長い青の約束、覚えてるよな。……それまで、待てなくなった"));
+        t.push(
+          say("sora", "なあ。冗談に聞こえないように言うの、むずいんだけど", { expr: "normal" }),
+          say("sora", "好きだ。――はい、今の本気。笑うなよ", { expr: "smile" }),
+          // 一枚絵：夕焼けの青信号で手を差し出す空（結末の終わりまで。絵の間は立ち絵を出さないので expr を付けない）
+          { text: "信号が青に変わった。空くんは私の手を取って、ゆっくり横断歩道を渡った。短い青の、最後の一秒まで。", cg: "cg_good_sora", hide: "*" },
+          say("sora", "……やっぱ短えわ、ここの青。もう一回渡る？"),
+          "渡りきっても、空くんは手を離さなかった。私も、離さなかった。",
+          "渡りきって振り返る。赤に変わった信号の向こうに、夕焼けの町と、市立病院の白い建物が見えた。",
+          "ありがとうは、いつか言いに行く。今度は、この人と一緒に、長い青を渡って。",
+          "あの朝のことは、もう怖くなかった。"
+        );
+        return t;
+      }
     }
   });
-
   var STORY = {
     start: "p_morning",
     maxShards: 0,
     maxAffection: 0, // 好感度は人物ごとの vars.aff（HUD には出せないので隠す）
-    endingCount: 14,
+    endingCount: 14, // グッド 4・ノーマル 4・別れ 4・一人 1・トゥルー 1
     vars: {
-      aff: { initial: 0, min: 0, max: 9, per: BOYS }
+      aff: { initial: 0, min: 0, max: 9, per: BOYS },
+      day: { initial: 0, min: 0, max: DAYS }
     },
     unlocks: {
       seen_bad_ren: { endings: ["bad_ren"] },
@@ -938,13 +2665,16 @@
     },
     chapters: [
       { id: "prologue", title: "序章　あの日の交差点" },
-      { id: "common", title: "第一章　探しもの" },
-      { id: "r_ren", title: "第二章　蓮" },
-      { id: "r_tsukasa", title: "第二章　司" },
-      { id: "r_yota", title: "第二章　陽太" },
-      { id: "r_sora", title: "第二章　空" },
-      { id: "harem", title: "第二章　四つの星" },
-      { id: "true", title: "終章　あの日の声" }
+      { id: "ch1", title: "第一章　転校初日" },
+      { id: "ch2", title: "第二章　恩人探し" },
+      { id: "ch3", title: "第三章　星見祭" },
+      { id: "ch4", title: "第四章　あなたか、あの人か" },
+      { id: "r_ren", title: "終章　蓮" },
+      { id: "r_tsukasa", title: "終章　司" },
+      { id: "r_yota", title: "終章　陽太" },
+      { id: "r_sora", title: "終章　空" },
+      { id: "r_alone", title: "終章　ひとり" },
+      { id: "true", title: "トゥルールート　あの日の声" }
     ],
     scenes: scenes
   };
