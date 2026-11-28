@@ -146,6 +146,7 @@ ver 3.0 Phase 1 から、マニフェスト（`"version": 2`）に **論理名 �
 | `backgrounds[名前].image` | 背景ファイル（文字列または候補の配列）。**無い・読めないときは、そのシーンの `scenes[id].image` に戻ります** |
 | `position` | 見せる位置（焦点）。CSS の `background-position` と同じ書き方。`scenes[id]` にも書けます |
 | `positionPortrait` | 縦長の画面（スマホ縦持ち）専用の焦点。省略時は `position` を使います |
+| `imagePortrait` | 縦長の画面（`orientation: portrait`）専用の絵（文字列または候補の配列。`scenes[id]` にも書けます）。縦向きのときはこちらを表示し、焦点は `50% 50%` に固定します（`position`／`positionPortrait` は使いません）。読めないときは `image`＋`positionPortrait` に戻ります。表示中に画面の向きが変わると、その向きの絵へ掛け替えます |
 | `characters[人物].base` | その人物の立ち絵フォルダ（`basePath` からの相対） |
 | `poses[ポーズ].exprs[表情]` | 立ち絵ファイル（表情ごとに全身 1 枚）。**無い・読めないときは、その人物の枠を表示しません**（ゲームは続行） |
 | `poses[ポーズ].halo` | 光輪の位置。立ち絵の枠に対する %（`x`・`y`＝中心、`size`＝直径÷枠の幅）。省略すると光輪を出しません |

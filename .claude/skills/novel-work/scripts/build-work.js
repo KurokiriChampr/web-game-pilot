@@ -59,7 +59,7 @@ function manifestFiles(manifest) {
   }
   function entry(e) {
     if (!e || typeof e !== "object") return;
-    ["image", "bgm", "character"].forEach(function (k) { addAll(e[k]); });
+    ["image", "imagePortrait", "bgm", "character"].forEach(function (k) { addAll(e[k]); });
   }
   if (!manifest || typeof manifest !== "object") return [];
   entry(manifest.defaults);

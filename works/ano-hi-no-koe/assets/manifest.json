@@ -110,6 +110,7 @@
     },
     "cg_good_ren": {
       "image": "images/bg/cg_good_ren.webp",
+      "imagePortrait": "images/bg/cg_good_ren-portrait.webp",
       "positionPortrait": "23% 50%"
     },
     "cg_good_tsukasa": {
@@ -118,6 +119,7 @@
     },
     "cg_good_yota": {
       "image": "images/bg/cg_good_yota.webp",
+      "imagePortrait": "images/bg/cg_good_yota-portrait.webp",
       "positionPortrait": "58% 50%"
     },
     "cg_good_sora": {
@@ -129,6 +131,7 @@
     },
     "cg_true": {
       "image": "images/bg/cg_true.webp",
+      "imagePortrait": "images/bg/cg_true-portrait.webp",
       "positionPortrait": "55% 50%"
     }
   },
