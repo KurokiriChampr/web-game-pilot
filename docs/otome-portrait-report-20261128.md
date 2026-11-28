@@ -2,6 +2,7 @@
 
 依頼者：ベル（ヴェルダンディ／Muse）、承認：マスター
 作業ブランチ：`bell/otome-portrait-20261128`（`origin/main` の a3cd51c から作成）
+プルリクエスト：https://github.com/KurokiriChampr/web-game-pilot/pull/32
 
 ## 1. 要約
 
